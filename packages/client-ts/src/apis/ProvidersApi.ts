@@ -1093,6 +1093,7 @@ export interface ProvidersSamlImportMetadataCreateRequest {
 
 export interface ProvidersSamlListRequest {
     acsUrl?: string;
+    allowSessionlessSlo?: boolean;
     assertionValidNotBefore?: string;
     assertionValidNotOnOrAfter?: string;
     audience?: string;
@@ -1137,6 +1138,9 @@ export interface ProvidersSamlListRequest {
     signResponse?: boolean;
     signatureAlgorithm?: SignatureAlgorithmEnum;
     signingKp?: string;
+    sloAllowRsaSha1?: boolean;
+    sloDestination?: string;
+    sloVerificationCertificates?: Array<string>;
     slsBinding?: SAMLBindingsEnum;
     slsUrl?: string;
     spBinding?: SAMLBindingsEnum;
@@ -1438,6 +1442,7 @@ export interface ProvidersWsfedDestroyRequest {
 
 export interface ProvidersWsfedListRequest {
     acsUrl?: string;
+    allowSessionlessSlo?: boolean;
     assertionValidNotBefore?: string;
     assertionValidNotOnOrAfter?: string;
     audience?: string;
@@ -1483,6 +1488,9 @@ export interface ProvidersWsfedListRequest {
     signResponse?: boolean;
     signatureAlgorithm?: SignatureAlgorithmEnum;
     signingKp?: string;
+    sloAllowRsaSha1?: boolean;
+    sloDestination?: string;
+    sloVerificationCertificates?: Array<string>;
     slsBinding?: SAMLBindingsEnum;
     slsUrl?: string;
     spBinding?: SAMLBindingsEnum;
@@ -7860,6 +7868,10 @@ export class ProvidersApi extends runtime.BaseAPI {
             queryParameters["acs_url"] = requestParameters["acsUrl"];
         }
 
+        if (requestParameters["allowSessionlessSlo"] != null) {
+            queryParameters["allow_sessionless_slo"] = requestParameters["allowSessionlessSlo"];
+        }
+
         if (requestParameters["assertionValidNotBefore"] != null) {
             queryParameters["assertion_valid_not_before"] =
                 requestParameters["assertionValidNotBefore"];
@@ -7992,6 +8004,19 @@ export class ProvidersApi extends runtime.BaseAPI {
 
         if (requestParameters["signingKp"] != null) {
             queryParameters["signing_kp"] = requestParameters["signingKp"];
+        }
+
+        if (requestParameters["sloAllowRsaSha1"] != null) {
+            queryParameters["slo_allow_rsa_sha1"] = requestParameters["sloAllowRsaSha1"];
+        }
+
+        if (requestParameters["sloDestination"] != null) {
+            queryParameters["slo_destination"] = requestParameters["sloDestination"];
+        }
+
+        if (requestParameters["sloVerificationCertificates"] != null) {
+            queryParameters["slo_verification_certificates"] =
+                requestParameters["sloVerificationCertificates"];
         }
 
         if (requestParameters["slsBinding"] != null) {
@@ -10357,6 +10382,10 @@ export class ProvidersApi extends runtime.BaseAPI {
             queryParameters["acs_url"] = requestParameters["acsUrl"];
         }
 
+        if (requestParameters["allowSessionlessSlo"] != null) {
+            queryParameters["allow_sessionless_slo"] = requestParameters["allowSessionlessSlo"];
+        }
+
         if (requestParameters["assertionValidNotBefore"] != null) {
             queryParameters["assertion_valid_not_before"] =
                 requestParameters["assertionValidNotBefore"];
@@ -10493,6 +10522,19 @@ export class ProvidersApi extends runtime.BaseAPI {
 
         if (requestParameters["signingKp"] != null) {
             queryParameters["signing_kp"] = requestParameters["signingKp"];
+        }
+
+        if (requestParameters["sloAllowRsaSha1"] != null) {
+            queryParameters["slo_allow_rsa_sha1"] = requestParameters["sloAllowRsaSha1"];
+        }
+
+        if (requestParameters["sloDestination"] != null) {
+            queryParameters["slo_destination"] = requestParameters["sloDestination"];
+        }
+
+        if (requestParameters["sloVerificationCertificates"] != null) {
+            queryParameters["slo_verification_certificates"] =
+                requestParameters["sloVerificationCertificates"];
         }
 
         if (requestParameters["slsBinding"] != null) {

@@ -11708,6 +11708,28 @@
                     "title": "Verification Certificate",
                     "description": "When selected, incoming assertion's Signatures will be validated against this certificate. To allow unsigned Requests, leave on default."
                 },
+                "allow_sessionless_slo": {
+                    "type": "boolean",
+                    "title": "Allow sessionless slo"
+                },
+                "slo_allow_rsa_sha1": {
+                    "type": "boolean",
+                    "title": "Slo allow rsa sha1"
+                },
+                "slo_destination": {
+                    "type": "string",
+                    "format": "uri",
+                    "maxLength": 2048,
+                    "title": "Slo destination"
+                },
+                "slo_verification_certificates": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "format": "uuid"
+                    },
+                    "title": "Slo verification certificates"
+                },
                 "encryption_kp": {
                     "type": "string",
                     "format": "uuid",

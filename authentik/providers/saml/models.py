@@ -207,6 +207,13 @@ class SAMLProvider(Provider):
         default=RSA_SHA256,
     )
 
+    allow_sessionless_slo = models.BooleanField(default=False)
+    slo_allow_rsa_sha1 = models.BooleanField(default=False)
+    slo_destination = models.URLField(blank=True, default="", max_length=2048)
+    slo_verification_certificates = models.ManyToManyField(
+        CertificateKeyPair, blank=True, related_name="+"
+    )
+
     verification_kp = models.ForeignKey(
         CertificateKeyPair,
         default=None,
@@ -379,6 +386,12 @@ class SAMLProviderImportModel(CreatableType, Provider):
         abstract = True
         verbose_name = _("SAML Provider from Metadata")
         verbose_name_plural = _("SAML Providers from Metadata")
+
+
+class SAMLLogoutReceipt(ExpiringModel):
+    """One durable replay marker per provider and signed request ID."""
+
+    digest = models.CharField(primary_key=True, max_length=64)
 
 
 class SAMLSession(InternallyManagedMixin, SerializerModel, ExpiringModel):

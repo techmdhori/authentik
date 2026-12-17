@@ -139,6 +139,10 @@ export interface SAMLProvider {
      * allow unsigned Requests, leave on default.
      */
     verificationKp?: string | null;
+    allowSessionlessSlo?: boolean;
+    sloAllowRsaSha1?: boolean;
+    sloDestination?: string;
+    sloVerificationCertificates?: Array<string>;
     /**
      * When selected, incoming assertions are encrypted by the IdP using the public key of the
      * encryption keypair. The assertion is decrypted by the SP using the the private key.
@@ -440,6 +444,15 @@ export function SAMLProviderFromJSONTyped(json: any, ignoreDiscriminator: boolea
                 : json["verification_kp"] === null
                   ? null
                   : json["verification_kp"],
+        allowSessionlessSlo:
+            json["allow_sessionless_slo"] == null ? undefined : json["allow_sessionless_slo"],
+        sloAllowRsaSha1:
+            json["slo_allow_rsa_sha1"] == null ? undefined : json["slo_allow_rsa_sha1"],
+        sloDestination: json["slo_destination"] == null ? undefined : json["slo_destination"],
+        sloVerificationCertificates:
+            json["slo_verification_certificates"] == null
+                ? undefined
+                : json["slo_verification_certificates"],
         encryptionKp:
             json["encryption_kp"] === undefined
                 ? undefined
@@ -537,6 +550,10 @@ export function SAMLProviderToJSONTyped(
         signature_algorithm: SignatureAlgorithmEnumToJSON(value["signatureAlgorithm"]),
         signing_kp: value["signingKp"],
         verification_kp: value["verificationKp"],
+        allow_sessionless_slo: value["allowSessionlessSlo"],
+        slo_allow_rsa_sha1: value["sloAllowRsaSha1"],
+        slo_destination: value["sloDestination"],
+        slo_verification_certificates: value["sloVerificationCertificates"],
         encryption_kp: value["encryptionKp"],
         encryption_algorithm: EncryptionAlgorithmEnumToJSON(value["encryptionAlgorithm"]),
         sign_assertion: value["signAssertion"],

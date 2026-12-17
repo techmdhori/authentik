@@ -35,6 +35,7 @@ from authentik.providers.saml.models import (
 )
 from authentik.providers.saml.native_logout import NativeLogoutStageView
 from authentik.providers.saml.processors.logout_response_processor import LogoutResponseProcessor
+from authentik.providers.saml.sessionless import sessionless_logout
 from authentik.providers.saml.tasks import send_saml_logout_response
 from authentik.providers.saml.utils.encoding import nice64
 from authentik.providers.saml.views.flows import (
@@ -78,6 +79,16 @@ class SPInitiatedSLOView(PolicyAccessView):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.plan_context = {}
+
+    def dispatch(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
+        # Responses have already been handled by the binding-specific views.
+        # Never use an ambient session to select the target for opted-in providers.
+        provider = SAMLProvider.objects.filter(
+            application__slug=kwargs.get("application_slug"), allow_sessionless_slo=True
+        ).first()
+        if provider:
+            return sessionless_logout(request, provider)
+        return super().dispatch(request, *args, **kwargs)
 
     def resolve_provider_application(self):
         self.application = get_object_or_404(Application, slug=self.kwargs["application_slug"])

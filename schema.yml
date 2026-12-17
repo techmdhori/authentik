@@ -20499,6 +20499,10 @@ paths:
         schema:
           type: string
       - in: query
+        name: allow_sessionless_slo
+        schema:
+          type: boolean
+      - in: query
         name: assertion_valid_not_before
         schema:
           type: string
@@ -20636,6 +20640,23 @@ paths:
         schema:
           type: string
           format: uuid
+      - in: query
+        name: slo_allow_rsa_sha1
+        schema:
+          type: boolean
+      - in: query
+        name: slo_destination
+        schema:
+          type: string
+      - in: query
+        name: slo_verification_certificates
+        schema:
+          type: array
+          items:
+            type: string
+            format: uuid
+        explode: true
+        style: form
       - in: query
         name: sls_binding
         schema:
@@ -21678,6 +21699,10 @@ paths:
         schema:
           type: string
       - in: query
+        name: allow_sessionless_slo
+        schema:
+          type: boolean
+      - in: query
         name: assertion_valid_not_before
         schema:
           type: string
@@ -21823,6 +21848,23 @@ paths:
         schema:
           type: string
           format: uuid
+      - in: query
+        name: slo_allow_rsa_sha1
+        schema:
+          type: boolean
+      - in: query
+        name: slo_destination
+        schema:
+          type: string
+      - in: query
+        name: slo_verification_certificates
+        schema:
+          type: array
+          items:
+            type: string
+            format: uuid
+        explode: true
+        style: form
       - in: query
         name: sls_binding
         schema:
@@ -54463,6 +54505,19 @@ components:
           title: Verification Certificate
           description: When selected, incoming assertion's Signatures will be validated
             against this certificate. To allow unsigned Requests, leave on default.
+        allow_sessionless_slo:
+          type: boolean
+        slo_allow_rsa_sha1:
+          type: boolean
+        slo_destination:
+          type: string
+          format: uri
+          maxLength: 2048
+        slo_verification_certificates:
+          type: array
+          items:
+            type: string
+            format: uuid
         encryption_kp:
           type: string
           format: uuid
@@ -58525,6 +58580,19 @@ components:
           title: Verification Certificate
           description: When selected, incoming assertion's Signatures will be validated
             against this certificate. To allow unsigned Requests, leave on default.
+        allow_sessionless_slo:
+          type: boolean
+        slo_allow_rsa_sha1:
+          type: boolean
+        slo_destination:
+          type: string
+          format: uri
+          maxLength: 2048
+        slo_verification_certificates:
+          type: array
+          items:
+            type: string
+            format: uuid
         encryption_kp:
           type: string
           format: uuid
@@ -58751,6 +58819,19 @@ components:
           title: Verification Certificate
           description: When selected, incoming assertion's Signatures will be validated
             against this certificate. To allow unsigned Requests, leave on default.
+        allow_sessionless_slo:
+          type: boolean
+        slo_allow_rsa_sha1:
+          type: boolean
+        slo_destination:
+          type: string
+          format: uri
+          maxLength: 2048
+        slo_verification_certificates:
+          type: array
+          items:
+            type: string
+            format: uuid
         encryption_kp:
           type: string
           format: uuid

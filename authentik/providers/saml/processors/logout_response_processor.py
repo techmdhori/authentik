@@ -40,7 +40,10 @@ class LogoutResponseProcessor:
         destination: str | None = None,
         relay_state: str | None = None,
         issuer: str | None = None,
+        *,
+        partial: bool = False,
     ):
+        self.partial = partial
         self.provider = provider
         self.logout_request = logout_request
         self.destination = destination
@@ -83,6 +86,9 @@ class LogoutResponseProcessor:
         status_code = SubElement(status_element, f"{{{NS_SAML_PROTOCOL}}}StatusCode")
         status_code.attrib["Value"] = f"urn:oasis:names:tc:SAML:2.0:status:{status}"
 
+        if self.partial and status == "Success":
+            subcode = SubElement(status_code, f"{{{NS_SAML_PROTOCOL}}}StatusCode")
+            subcode.attrib["Value"] = "urn:oasis:names:tc:SAML:2.0:status:PartialLogout"
         return response
 
     def build_response(self, status: str = "Success") -> str:

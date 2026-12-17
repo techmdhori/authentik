@@ -30,6 +30,65 @@ Endpoint URLs specify where and how the messages are sent according to that bind
 The previous binding-specific endpoints (`/sso/binding/redirect/`, `/sso/binding/post/`, `/sso/binding/init/`, `/slo/binding/redirect/`, `/slo/binding/post/`) remain available for backward compatibility.
 :::
 
+## Signed logout without a browser session
+
+A service provider (SP) may send a logout request in an iframe where the browser blocks
+the authentik session cookie. For an SP that signs HTTP Redirect logout requests, you can
+allow authentik to identify the login from the signed message. This option is off by default.
+
+:::warning Supported requests
+Enabling this option changes **all incoming LogoutRequest handling for this provider**,
+even when a browser cookie is present. Only signed HTTP Redirect GET requests are accepted.
+POST logout requests, multiple session indexes, qualified NameIDs, and requests without
+an explicit NameID format are rejected. Sign-in, IdP-initiated logout and incoming
+LogoutResponse verification retain their existing trust settings.
+:::
+
+1. In a test environment, confirm that the SP returns the exact NameID, format and
+   SessionIndex from the issued assertion. Test two simultaneous logins by the same user.
+2. Set **Audience** to the exact SP issuer. Set an explicit invalidation flow with
+   authentication set to None, a single User Logout stage and no flow or stage policies.
+   If your flow has mandatory additional steps, keep this option disabled.
+3. Under **Advanced protocol settings**, set **Public logout destination** to the exact
+   public HTTPS URL that receives the request, including the trailing slash. For example,
+   use `https://id.example.org/application/saml/my-app/`. Configure the reverse proxy
+   to preserve the public scheme, host, path and original encoded query.
+4. Select one to eight trusted RSA certificates under **Trusted logout verification certificates**.
+   Import only public certificates verified against the SP's trusted metadata. Check the
+   fingerprints and validity periods. For rollover, add the replacement before retiring
+   the previous certificate, verify a request signed by the new key, then remove the old key.
+   Remove compromised certificates immediately. There is no automatic metadata refresh.
+5. Enable **Allow signed Redirect logout without a browser session**. RSA-SHA256,
+   RSA-SHA384 and RSA-SHA512 are supported. The separate legacy RSA-SHA1 option applies
+   only to this provider's incoming logout requests. Leave it off unless your SP requires
+   it and your security policy permits it. Runtime cryptographic restrictions still apply.
+6. Leave **Verification Certificate** unchanged. Setting that field also requires signed
+   authentication requests. If the SP expects a response, configure its HTTPS SLS URL
+   and the appropriate response binding and signing settings.
+
+The signed destination must match both the configured endpoint and the actual request URL.
+The SP must send a unique request ID, an IssueInstant no more than five minutes old
+or one minute ahead, and an unexpired NotOnOrAfter if present. Synchronize server clocks.
+Only SAMLRequest, optional RelayState, SigAlg and Signature may appear in the query.
+Keep query strings out of access logs. Limit request rates at the public endpoint.
+
+authentik checks the flow again at logout. Failed validation, replay or an unavailable
+session association stops processing without a fallback to browser authentication.
+The provider and request ID identify a database replay record retained for at least
+the acceptance interval. A successful request terminates one central login, including
+its local application associations. Other logins remain active.
+
+The logout event identifies the SP and affected user. Existing backchannel notifications
+and token cleanup run for the terminated login. The initiating SP receives a response
+instead of a new logout request. A configured SLS URL receives a Redirect or an auto-submitted
+POST. Without a configured URL, authentik returns HTTP 204. Browser-only downstream
+logout stages cannot run in this mode. When such participants are found, the event records
+`browser_logout_pending` and the SAML response includes `PartialLogout`. Check downstream
+applications independently. A local logout cannot guarantee deletion of application cookies.
+
+To restore normal browser-dependent processing, disable the option on the provider.
+Previously revoked logins require fresh authentication.
+
 ## SAML metadata
 
 SAML Metadata ensures that SAML single sign-on works reliably by exchanging and maintaining identity and connection information. SAML metadata is an XML document that defines how IdPs and SPs securely interact for authentication. It includes information such as endpoints, bindings, certificates, and unique identifiers.

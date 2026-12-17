@@ -33,6 +33,7 @@ from authentik.core.api.providers import ProviderSerializer
 from authentik.core.api.used_by import UsedByMixin
 from authentik.core.api.utils import PassiveSerializer, PropertyMappingPreviewSerializer
 from authentik.core.models import Provider
+from authentik.crypto.models import KeyType
 from authentik.crypto.validators import XML_SIGNING_KEY_TYPES, KeyTypeValidator
 from authentik.flows.models import Flow, FlowDesignation
 from authentik.providers.saml.models import SAMLLogoutMethods, SAMLProvider
@@ -218,6 +219,38 @@ class SAMLProviderSerializer(ProviderSerializer):
             return "-"
 
     def validate(self, attrs: dict):
+        def effective(key):
+            return attrs.get(key, getattr(self.instance, key, None))
+
+        if effective("allow_sessionless_slo"):
+            from authentik.providers.saml.sessionless import MAX_CERTS, compatible_flow
+
+            certificates = effective("slo_verification_certificates")
+            if hasattr(certificates, "all"):
+                certificates = certificates.all()
+            if not certificates or len(certificates) > MAX_CERTS:
+                raise ValidationError(
+                    {
+                        "slo_verification_certificates": _(
+                            "Select 1 to 8 trusted logout certificates."
+                        )
+                    }
+                )
+            if not (effective("audience") or "").strip():
+                raise ValidationError({"audience": _("Set the expected logout issuer.")})
+            if not (effective("slo_destination") or "").startswith("https://"):
+                raise ValidationError(
+                    {"slo_destination": _("Set the public HTTPS logout endpoint.")}
+                )
+            if not compatible_flow(effective("invalidation_flow")):
+                raise ValidationError(
+                    {
+                        "invalidation_flow": _(
+                            "Select an invalidation flow with only User Logout and no policies."
+                        )
+                    }
+                )
+
         signing_kp = attrs.get("signing_kp")
         if signing_kp:
             if not attrs.get("sign_assertion") and not attrs.get("sign_response"):
@@ -255,6 +288,10 @@ class SAMLProviderSerializer(ProviderSerializer):
             "signature_algorithm",
             "signing_kp",
             "verification_kp",
+            "allow_sessionless_slo",
+            "slo_allow_rsa_sha1",
+            "slo_destination",
+            "slo_verification_certificates",
             "encryption_kp",
             "encryption_algorithm",
             "sign_assertion",
@@ -281,6 +318,7 @@ class SAMLProviderSerializer(ProviderSerializer):
         extra_kwargs = {
             **ProviderSerializer.Meta.extra_write_kwargs,
             "signing_kp": {"validators": [KeyTypeValidator(*XML_SIGNING_KEY_TYPES)]},
+            "slo_verification_certificates": {"validators": [KeyTypeValidator(KeyType.RSA)]},
             "verification_kp": {"validators": [KeyTypeValidator(*XML_SIGNING_KEY_TYPES)]},
             "encryption_kp": {"validators": [KeyTypeValidator(*XML_SIGNING_KEY_TYPES)]},
         }
