@@ -1,5 +1,6 @@
 """SAML Provider signals"""
 
+from django.db import transaction
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.http import HttpRequest
@@ -199,11 +200,12 @@ def handle_flow_pre_user_logout(
 
 
 @receiver(pre_delete, sender=AuthenticatedSession)
-def user_session_deleted_saml_logout(sender, instance: AuthenticatedSession, **_):
+def user_session_deleted_saml_logout(sender, instance: AuthenticatedSession, using, **_):
     """Send SAML backchannel logout requests when user session is deleted"""
 
     backchannel_saml_sessions = (
-        SAMLSession.objects.filter(
+        SAMLSession.objects.using(using)
+        .filter(
             session=instance,
             provider__logout_method=SAMLLogoutMethods.BACKCHANNEL,
             provider__sls_binding=SAMLBindings.POST,
@@ -213,18 +215,17 @@ def user_session_deleted_saml_logout(sender, instance: AuthenticatedSession, **_
     )
 
     for saml_session in backchannel_saml_sessions:
-        LOGGER.info(
-            "Triggering backchannel SAML logout for deleted user session",
-            user=saml_session.user,
-            provider=saml_session.provider.name,
-            session_index=saml_session.session_index,
-        )
+        # Freeze each payload before cascade deletion clears the associations.
+        payload = {
+            "provider_pk": saml_session.provider_id,
+            "sls_url": saml_session.provider.sls_url,
+            "name_id": saml_session.name_id,
+            "name_id_format": saml_session.name_id_format,
+            "session_index": saml_session.session_index,
+            "issuer": saml_session.issuer,
+        }
 
-        send_saml_logout_request.send(
-            provider_pk=saml_session.provider.pk,
-            sls_url=saml_session.provider.sls_url,
-            name_id=saml_session.name_id,
-            name_id_format=saml_session.name_id_format,
-            session_index=saml_session.session_index,
-            issuer=saml_session.issuer,
-        )
+        def notify(participant=payload):
+            send_saml_logout_request.send(**participant)
+
+        transaction.on_commit(notify, using=using, robust=True)

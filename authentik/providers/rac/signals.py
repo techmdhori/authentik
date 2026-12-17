@@ -2,6 +2,7 @@
 
 from channels.layers import get_channel_layer
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
 
@@ -15,23 +16,26 @@ from authentik.providers.rac.consumer_client import (
 from authentik.providers.rac.models import ConnectionToken
 
 
+def _disconnect_after_commit(group, reason, using):
+    def disconnect():
+        get_channel_layer().group_send_blocking(
+            group, {"type": "event.disconnect", "reason": reason}
+        )
+
+    transaction.on_commit(disconnect, using=using, robust=True)
+
+
 @receiver(pre_delete, sender=AuthenticatedSession)
-def user_session_deleted(sender, instance: AuthenticatedSession, **_):
-    layer = get_channel_layer()
-    layer.group_send_blocking(
-        build_rac_client_group_session(instance.session.session_key),
-        {"type": "event.disconnect", "reason": "session_logout"},
+def user_session_deleted(sender, instance: AuthenticatedSession, using, **_):
+    _disconnect_after_commit(
+        build_rac_client_group_session(instance.session.session_key), "session_logout", using
     )
 
 
 @receiver(pre_delete, sender=ConnectionToken)
-def pre_delete_connection_token_disconnect(sender, instance: ConnectionToken, **_):
+def pre_delete_connection_token_disconnect(sender, instance: ConnectionToken, using, **_):
     """Disconnect session when connection token is deleted"""
-    layer = get_channel_layer()
-    layer.group_send_blocking(
-        build_rac_client_group_token(instance.token),
-        {"type": "event.disconnect", "reason": "token_delete"},
-    )
+    _disconnect_after_commit(build_rac_client_group_token(instance.token), "token_delete", using)
 
 
 @receiver([post_save, post_delete], sender=Device)

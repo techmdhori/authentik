@@ -323,8 +323,9 @@ class TestBackChannelLogoutUserDeactivation(BackChannelLogoutSessionTestCase):
         """Deactivating a user directly sends back-channel logout"""
         mock_session = self._mock_http(mock_get_session)
 
-        self.user.is_active = False
-        self.user.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.user.is_active = False
+            self.user.save()
 
         self._assert_logout_token_sent(mock_session)
         self.assertFalse(Session.objects.filter(session_key=self.session_key).exists())
@@ -336,11 +337,12 @@ class TestBackChannelLogoutUserDeactivation(BackChannelLogoutSessionTestCase):
         mock_session = self._mock_http(mock_get_session)
 
         self.client.force_login(self.admin)
-        response = self.client.patch(
-            reverse("authentik_api:user-detail", kwargs={"pk": self.user.pk}),
-            data=json.dumps({"is_active": False}),
-            content_type="application/json",
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.patch(
+                reverse("authentik_api:user-detail", kwargs={"pk": self.user.pk}),
+                data=json.dumps({"is_active": False}),
+                content_type="application/json",
+            )
         self.assertEqual(response.status_code, 200)
 
         self._assert_logout_token_sent(mock_session)
@@ -356,7 +358,9 @@ class TestBackChannelLogoutSessionDeleted(BackChannelLogoutSessionTestCase):
         """Deleting a session sends back-channel logout"""
         mock_session = self._mock_http(mock_get_session)
 
-        self.session.delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.session.delete()
+            mock_session.post.assert_not_called()
 
         self._assert_logout_token_sent(mock_session)
         self.assertFalse(OAuth2SessionLogin.objects.filter(provider=self.provider).exists())
@@ -368,7 +372,9 @@ class TestBackChannelLogoutSessionDeleted(BackChannelLogoutSessionTestCase):
         self.token.expires = timezone.now() - timedelta(hours=1)
         self.token.save()
 
-        self.session.delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.session.delete()
+            mock_session.post.assert_not_called()
 
         self._assert_logout_token_sent(mock_session)
 
@@ -378,7 +384,9 @@ class TestBackChannelLogoutSessionDeleted(BackChannelLogoutSessionTestCase):
         mock_session = self._mock_http(mock_get_session)
         self.token.delete()
 
-        self.session.delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.session.delete()
+            mock_session.post.assert_not_called()
 
         self._assert_logout_token_sent(mock_session)
 

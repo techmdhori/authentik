@@ -78,13 +78,19 @@ The provider and request ID identify a database replay record retained for at le
 the acceptance interval. A successful request terminates one central login, including
 its local application associations. Other logins remain active.
 
-The logout event identifies the SP and affected user. Existing backchannel notifications
-and token cleanup run for the terminated login. The initiating SP receives a response
-instead of a new logout request. A configured SLS URL receives a Redirect or an auto-submitted
-POST. Without a configured URL, authentik returns HTTP 204. Browser-only downstream
-logout stages cannot run in this mode. When such participants are found, the event records
-`browser_logout_pending` and the SAML response includes `PartialLogout`. Check downstream
-applications independently. A local logout cannot guarantee deletion of application cookies.
+The logout event identifies the initiating SP and affected user. authentik removes local
+tokens during logout and queues backchannel notifications only after the database
+transaction commits. The initiating SP receives a response instead of another logout
+request. With a configured SLS URL, authentik redirects the browser or submits a POST
+automatically. Without one, authentik returns HTTP 204.
+
+A SAML response with a top-level `Success` status confirms that authentik ended the
+local session. If any other SAML or OpenID Connect participant remains unconfirmed,
+the response also contains a nested `PartialLogout` status and the logout event records
+`downstream_logout_unconfirmed`. This includes queued backchannel notifications,
+participants without a logout URL, and browser-based logout that cannot run in this
+mode. The event also records `browser_logout_pending` for pending browser-based
+logout. Check downstream applications independently to confirm that their sessions ended.
 
 To restore normal browser-dependent processing, disable the option on the provider.
 Previously revoked logins require fresh authentication.

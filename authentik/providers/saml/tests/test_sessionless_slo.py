@@ -1,17 +1,18 @@
 """Synthetic Redirect messages and independent browser sessions."""
 
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from hashlib import sha256
 from threading import Barrier
 from unittest.mock import patch
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote_to_bytes, urlencode, urlsplit
 
 import xmlsec
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
-from django.db import connections
+from defusedxml import ElementTree
+from django.db import connections, transaction
 from django.http import HttpResponseRedirect
 from django.test import Client, TestCase, TransactionTestCase
 from django.utils.timezone import now
@@ -23,6 +24,7 @@ from authentik.events.models import Event, EventAction
 from authentik.flows.models import FlowDesignation, FlowStageBinding
 from authentik.lib.generators import generate_id
 from authentik.policies.models import PolicyBinding
+from authentik.providers.oauth2.models import OAuth2Provider, OAuth2SessionLogin
 from authentik.providers.saml.api.providers import SAMLProviderSerializer
 from authentik.providers.saml.models import SAMLLogoutReceipt, SAMLProvider, SAMLSession
 from authentik.providers.saml.processors.authn_request_parser import AuthNRequestParser
@@ -58,6 +60,20 @@ class LogoutFixtures:
         )
         cls.provider.slo_verification_certificates.set([cls.other, cls.signer])
         Application.objects.create(name="SLO", slug="test-slo", provider=cls.provider)
+
+    def assert_status(self, result, *, partial):
+        self.assertEqual(result.status_code, 302)
+        params = parse_qs(urlsplit(result.url).query)
+        self.assert_codes(decode_base64_and_inflate(params["SAMLResponse"][0]), partial=partial)
+
+    def assert_codes(self, xml, *, partial):
+        root = ElementTree.fromstring(xml)
+        top = root.find("{*}Status/{*}StatusCode")
+        prefix = "urn:oasis:names:tc:SAML:2.0:status:"
+        self.assertEqual(top.get("Value"), prefix + "Success")
+        self.assertEqual(
+            [child.get("Value") for child in top], [prefix + "PartialLogout"] if partial else []
+        )
 
     def login_session(self, index, user):
         expires = now() + timedelta(hours=1)
@@ -254,6 +270,59 @@ class TestSessionlessSLO(LogoutFixtures, TestCase):
         self.provider.slo_verification_certificates.clear()
         self.reject(self.url())
 
+    def test_signed_wire_response_with_no_other_participants(self):
+        self.provider.signing_kp = self.signer
+        self.provider.sign_logout_response = True
+        self.provider.sls_url = "https://sp.example/logout?tenant=one"
+        self.provider.save()
+        result = self.client.get(self.url(), secure=True)
+        self.assertEqual(result.status_code, 302)
+        # Verify the literal Location bytes, without parsing and re-encoding them.
+        query = urlsplit(result["Location"]).query
+        self.assertTrue(query.startswith("tenant=one&SAMLResponse="))
+        signed, signature = query.removeprefix("tenant=one&").rsplit("&Signature=", 1)
+        self.assertIn("&RelayState=opaque%20state&SigAlg=", signed)
+        self.signer.certificate.public_key().verify(
+            b64decode(unquote_to_bytes(signature), validate=True),
+            signed.encode("ascii"),
+            PKCS1v15(),
+            hashes.SHA256(),
+        )
+        self.assert_status(result, partial=False)
+
+    def test_unreachable_participant(self):
+        self.provider.sls_url = "https://sp.example/logout"
+        self.provider.save()
+        other = SAMLProvider.objects.create(
+            name="no-url",
+            authorization_flow=create_test_flow(),
+            acs_url="https://missing.example/acs",
+        )
+        SAMLSession.objects.create(
+            provider=other,
+            user=self.user,
+            session=self.first.session,
+            session_index="alpha",
+            name_id="subject",
+            name_id_format=FORMAT,
+            expires=now() + timedelta(hours=1),
+        )
+        self.assert_status(self.client.get(self.url(), secure=True), partial=True)
+
+    def test_oidc_only_unconfirmed(self):
+        self.provider.sls_url = "https://sp.example/logout"
+        self.provider.save()
+        oidc = OAuth2Provider.objects.create(
+            name="oidc",
+            authorization_flow=create_test_flow(),
+            logout_method="backchannel",
+            logout_uri="https://oidc.example/logout",
+        )
+        OAuth2SessionLogin.objects.create(
+            provider=oidc, session=self.first.session, iss="https://testserver", sub="subject"
+        )
+        self.assert_status(self.client.get(self.url(), secure=True), partial=True)
+
     def test_partial_frontchannel(self):
         self.provider.sls_url = "https://sp.example/logout"
         self.provider.save()
@@ -276,7 +345,7 @@ class TestSessionlessSLO(LogoutFixtures, TestCase):
         self.assertEqual(result.status_code, 302)
         params = parse_qs(urlsplit(result.url).query)
         xml = decode_base64_and_inflate(params["SAMLResponse"][0])
-        self.assertIn("PartialLogout", xml)
+        self.assert_status(result, partial=True)
         self.assertIn('InResponseTo="_unique"', xml)
         self.assertEqual(params["RelayState"], ["opaque state"])
 
@@ -303,8 +372,12 @@ class TestSessionlessSLO(LogoutFixtures, TestCase):
             expires=now() + timedelta(hours=1),
         )
         with patch("authentik.providers.saml.signals.send_saml_logout_request.send") as send:
-            result = self.client.get(self.url(), secure=True)
-            self.assertContains(result, "SAMLResponse")
+            with self.captureOnCommitCallbacks(execute=True):
+                result = self.client.get(self.url(), secure=True)
+                send.assert_not_called()
+                self.assertContains(result, "SAMLResponse")
+                encoded = result.content.split(b'name="SAMLResponse" value="')[1].split(b'"')[0]
+                self.assert_codes(b64decode(encoded), partial=True)
             send.assert_called_once()
             self.assertEqual(send.call_args.kwargs["provider_pk"], downstream.pk)
 
@@ -364,6 +437,71 @@ class TestConcurrentLogout(LogoutFixtures, TransactionTestCase):
     def setUp(self):
         self.setUpTestData()
         super().setUp()
+
+    def test_outer_rollback_then_commit(self):
+        self.provider.sls_url = "https://sp.example/logout"
+        self.provider.save()
+        participants = []
+        for name in ("one", "two"):
+            other = SAMLProvider.objects.create(
+                name=name,
+                authorization_flow=create_test_flow(),
+                acs_url=f"https://{name}.example/acs",
+                sls_url=f"https://{name}.example/logout",
+                sls_binding="post",
+                logout_method="backchannel",
+            )
+            participants.append(other.pk)
+            SAMLSession.objects.create(
+                provider=other,
+                user=self.user,
+                session=self.first.session,
+                session_index=name,
+                name_id="subject",
+                name_id_format=FORMAT,
+                expires=now() + timedelta(hours=1),
+            )
+        oidc = OAuth2Provider.objects.create(
+            name="oidc",
+            authorization_flow=create_test_flow(),
+            logout_method="backchannel",
+            logout_uri="https://oidc.example/logout",
+        )
+        OAuth2SessionLogin.objects.create(
+            provider=oidc, session=self.first.session, iss="https://testserver", sub="subject"
+        )
+        url = self.url()
+        with (
+            patch("authentik.outposts.signals.Outpost.objects"),
+            patch("authentik.outposts.signals.outpost_session_end.send") as outpost,
+            patch("authentik.providers.rac.signals.get_channel_layer") as layer,
+            patch("authentik.providers.saml.signals.send_saml_logout_request.send") as saml,
+            patch(
+                "authentik.providers.oauth2.signals.backchannel_logout_notification_dispatch.send"
+            ) as oauth,
+        ):
+            with transaction.atomic():
+                self.assert_status(self.client.get(url, secure=True), partial=True)
+                transaction.set_rollback(True)
+            outpost.assert_not_called()
+            layer.return_value.group_send_blocking.assert_not_called()
+            saml.assert_not_called()
+            oauth.assert_not_called()
+            self.assertFalse(SAMLLogoutReceipt.objects.exists())
+            self.assertTrue(SAMLSession.objects.filter(pk=self.first.pk).exists())
+            with transaction.atomic():
+                self.assert_status(self.client.get(url, secure=True), partial=True)
+                saml.assert_not_called()
+                oauth.assert_not_called()
+                outpost.assert_not_called()
+                layer.return_value.group_send_blocking.assert_not_called()
+            outpost.assert_called_once()
+            layer.return_value.group_send_blocking.assert_called_once()
+            self.assertCountEqual(
+                [call.kwargs["provider_pk"] for call in saml.call_args_list], participants
+            )
+            oauth.assert_called_once()
+            self.assertEqual(oauth.call_args.kwargs["revocations"][0][0], oidc.pk)
 
     def test_replay_on_two_connections(self):
         barrier = Barrier(2, timeout=15)

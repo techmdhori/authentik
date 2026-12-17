@@ -1,6 +1,7 @@
 """authentik outpost signals"""
 
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models.signals import m2m_changed, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 from structlog.stdlib import get_logger
@@ -162,10 +163,17 @@ def outpost_pre_delete_cleanup(sender, instance: Outpost, **_):
 
 
 @receiver(pre_delete, sender=AuthenticatedSession)
-def outpost_logout_revoke(sender: type[AuthenticatedSession], instance: AuthenticatedSession, **_):
+def outpost_logout_revoke(
+    sender: type[AuthenticatedSession], instance: AuthenticatedSession, using, **_
+):
     """Catch logout by expiring sessions being deleted"""
-    if Outpost.objects.exists():
-        outpost_session_end.send(instance.session.session_key)
+    if Outpost.objects.using(using).exists():
+        session_key = instance.session.session_key
+
+        def notify():
+            outpost_session_end.send(session_key)
+
+        transaction.on_commit(notify, using=using, robust=True)
 
 
 @receiver(impersonation_changed)

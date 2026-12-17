@@ -1,4 +1,5 @@
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models.signals import post_save, pre_delete
 from django.dispatch import receiver
 from structlog.stdlib import get_logger
@@ -88,14 +89,18 @@ def handle_flow_pre_user_logout(sender, request, user, executor, **kwargs):
 
 @receiver(pre_delete, sender=AuthenticatedSession)
 def user_session_deleted_oauth_backchannel_logout_and_tokens_removal(
-    sender, instance: AuthenticatedSession, **_
+    sender, instance: AuthenticatedSession, using, **_
 ):
     """Revoke tokens upon user logout"""
     LOGGER.debug("Sending back-channel logout notifications signal!", session=instance)
 
-    access_tokens = AccessToken.objects.select_related("provider").filter(
-        user=instance.user,
-        session__session__session_key=instance.session.session_key,
+    access_tokens = (
+        AccessToken.objects.using(using)
+        .select_related("provider")
+        .filter(
+            user=instance.user,
+            session__session__session_key=instance.session.session_key,
+        )
     )
 
     # Look up RPs via the session's logins and not its tokens, as the RP's own session
@@ -109,13 +114,19 @@ def user_session_deleted_oauth_backchannel_logout_and_tokens_removal(
             login.sub,
             instance.session.session_key,
         )
-        for login in OAuth2SessionLogin.objects.select_related("provider").filter(session=instance)
+        for login in OAuth2SessionLogin.objects.using(using)
+        .select_related("provider")
+        .filter(session=instance)
         if login.provider.logout_uri
         and login.provider.logout_method == OAuth2LogoutMethod.BACKCHANNEL
     ]
 
     if backchannel_tokens:
-        backchannel_logout_notification_dispatch.send(revocations=backchannel_tokens)
+
+        def notify():
+            backchannel_logout_notification_dispatch.send(revocations=backchannel_tokens)
+
+        transaction.on_commit(notify, using=using, robust=True)
 
     access_tokens.delete()
 

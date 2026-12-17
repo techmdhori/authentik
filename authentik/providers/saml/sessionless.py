@@ -226,25 +226,27 @@ def revoke(provider, message, at):
             raise Rejected
     # Remove the requesting participant before the existing backchannel receivers run.
     link.delete()
-    # Browser-only participants cannot be reached by the deletion receivers.
+    # SAML Core 3.7.3.2: only local termination is confirmed here. Even a
+    # configured backchannel cannot acknowledge before the transaction commits.
+    saml_participants = SAMLSession.objects.filter(session=target)
+    oidc_participants = OAuth2SessionLogin.objects.filter(session=target)
+    unconfirmed = saml_participants.exists() or oidc_participants.exists()
     browser_logout_pending = (
-        SAMLSession.objects.filter(session=target)
-        .exclude(provider__sls_url="")
+        saml_participants.exclude(provider__sls_url="")
         .exclude(provider__logout_method=SAMLLogoutMethods.BACKCHANNEL)
         .exists()
-        or OAuth2SessionLogin.objects.filter(
-            session=target, provider__logout_method=OAuth2LogoutMethod.FRONTCHANNEL
-        )
+        or oidc_participants.filter(provider__logout_method=OAuth2LogoutMethod.FRONTCHANNEL)
         .exclude(provider__logout_uri="")
         .exists()
     )
-    response = logout_response(provider, message, link.issuer, browser_logout_pending)
+    response = logout_response(provider, message, link.issuer, unconfirmed)
     Event.new(
         EventAction.LOGOUT,
         provider=provider,
         initiator="saml_sp",
         session_uuid=str(target.uuid),
         browser_logout_pending=browser_logout_pending,
+        downstream_logout_unconfirmed=unconfirmed,
     ).set_user(target.user).save()
     target.delete()
     return response
