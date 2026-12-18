@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: authentik
-  version: 2026.11.0
+  version: 2026.11.1
   description: Making authentication simple.
   contact:
     email: hello@goauthentik.io
@@ -62253,6 +62253,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/UserExpirationRuleGroup'
           readOnly: true
+          nullable: true
         user_types:
           type: array
           items:
@@ -62882,6 +62883,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/PartialUser'
           readOnly: true
+          nullable: true
         created_at:
           type: string
           format: date-time
@@ -62900,6 +62902,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/PartialUserExpirationRule'
           readOnly: true
+          nullable: true
         generated:
           type: boolean
           readOnly: true

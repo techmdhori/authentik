@@ -1,18 +1,18 @@
 name: Build sessionless SLO test image
 on:
   push:
-    branches: [dev/sessionless-slo]
+    branches: [dev/sessionless-slo-2026.11.1]
     paths: ['.github/workflows/sessionless-slo-build.yml']
   workflow_dispatch:
 permissions:
   contents: read
   packages: write
 concurrency:
-  group: sessionless-slo-build
+  group: sessionless-slo-build-2026.11.1
   cancel-in-progress: false
 jobs:
   build:
-    if: github.repository == 'techmdhori/authentik' && github.ref == 'refs/heads/dev/sessionless-slo'
+    if: github.repository == 'techmdhori/authentik' && github.ref == 'refs/heads/dev/sessionless-slo-2026.11.1'
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     steps:
@@ -40,15 +40,21 @@ jobs:
           platforms: linux/amd64
           push: true
           build-args: |
-            VERSION=2026.11.0
+            VERSION=2026.11.1
             GIT_BUILD_HASH=${{ github.sha }}
           tags: |
-            ghcr.io/techmdhori/authentik:2026.11.0-sessionless-slo
+            ghcr.io/techmdhori/authentik:2026.11.1-sessionless-slo
             ghcr.io/techmdhori/authentik:sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/techmdhori/authentik
           provenance: true
-      - name: Record image digest
+      - name: Verify published test image version and record digest
         env:
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
-        run: echo "Test image digest $IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          image="ghcr.io/techmdhori/authentik@$IMAGE_DIGEST"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$image")" = "2026.11.1"
+          docker run --rm --network none --entrypoint python3 "$image" -c \
+            'from authentik import authentik_version; raise SystemExit(authentik_version() != "2026.11.1")'
+          echo "Test image digest $IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"

@@ -5,19 +5,24 @@ from math import isnan
 from os import makedirs
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import skipIf
 from unittest.mock import patch
 
 from cryptography.exceptions import InternalError
-from cryptography.hazmat.backends.openssl.backend import backend
 from cryptography.hazmat.primitives.serialization import (
     load_pem_private_key as cryptography_load_pem_private_key,
 )
 from cryptography.x509 import (
     load_pem_x509_certificate as cryptography_load_pem_x509_certificate,
 )
-from cryptography.x509.extensions import SubjectAlternativeName
+from cryptography.x509.extensions import (
+    AuthorityKeyIdentifier,
+    BasicConstraints,
+    ExtensionNotFound,
+    SubjectAlternativeName,
+    SubjectKeyIdentifier,
+)
 from cryptography.x509.general_name import DNSName
+from cryptography.x509.verification import PolicyBuilder, Store
 from django.urls import reverse
 from django.utils.timezone import now
 from prometheus_client import REGISTRY
@@ -168,8 +173,7 @@ class TestCrypto(APITestCase):
         )
         key = CertificateKeyPair.objects.filter(name=name).first()
         self.assertIsNotNone(key)
-        ext: SubjectAlternativeName = key.certificate.extensions[0].value
-        self.assertIsInstance(ext, SubjectAlternativeName)
+        ext = key.certificate.extensions.get_extension_for_class(SubjectAlternativeName).value
         self.assertIsInstance(ext[0], DNSName)
         self.assertEqual(ext[0].value, "bar")
         self.assertIsInstance(ext[1], DNSName)
@@ -196,7 +200,8 @@ class TestCrypto(APITestCase):
         )
         key = CertificateKeyPair.objects.filter(name=name).first()
         self.assertIsNotNone(key)
-        self.assertEqual(len(key.certificate.extensions), 0)
+        with self.assertRaises(ExtensionNotFound):
+            key.certificate.extensions.get_extension_for_class(SubjectAlternativeName)
 
     def test_builder_api_empty_san_multiple(self):
         """Test Builder (via API)"""
@@ -208,7 +213,8 @@ class TestCrypto(APITestCase):
         )
         key = CertificateKeyPair.objects.filter(name=name).first()
         self.assertIsNotNone(key)
-        self.assertEqual(len(key.certificate.extensions), 0)
+        with self.assertRaises(ExtensionNotFound):
+            key.certificate.extensions.get_extension_for_class(SubjectAlternativeName)
 
     def test_builder_api_invalid(self):
         """Test Builder (via API) (invalid)"""
@@ -219,7 +225,28 @@ class TestCrypto(APITestCase):
         )
         self.assertEqual(response.status_code, 400)
 
-    @skipIf(backend._fips_enabled, "The FIPS provider has no ML-DSA")
+    def test_builder_self_issued(self):
+        """Generated certificates are issued by themselves and are not CAs, so clients can
+        trust them directly"""
+        for alg in PrivateKeyAlg:
+            with self.subTest(alg=alg):
+                builder = CertificateBuilder(generate_id())
+                builder.alg = alg
+                builder.build(subject_alt_names=["self-signed.example"], validity_days=3)
+                cert = builder.save().certificate
+                self.assertEqual(cert.issuer, cert.subject)
+                cert.verify_directly_issued_by(cert)
+                self.assertFalse(cert.extensions.get_extension_for_class(BasicConstraints).value.ca)
+                self.assertEqual(
+                    cert.extensions.get_extension_for_class(
+                        AuthorityKeyIdentifier
+                    ).value.key_identifier,
+                    cert.extensions.get_extension_for_class(SubjectKeyIdentifier).value.digest,
+                )
+                PolicyBuilder().store(Store([cert])).time(now()).build_server_verifier(
+                    DNSName("self-signed.example")
+                ).verify(cert, [])
+
     def test_builder_mldsa(self):
         """Test Builder with the ML-DSA (FIPS 204) parameter sets"""
         for alg, key_type in (
@@ -243,7 +270,6 @@ class TestCrypto(APITestCase):
                     instance.certificate.public_key().public_bytes_raw(),
                 )
 
-    @skipIf(backend._fips_enabled, "The FIPS provider has no ML-DSA")
     def test_builder_api_mldsa(self):
         """Test Builder (via API) with ML-DSA"""
         self.client.force_login(create_test_admin_user())
@@ -255,24 +281,9 @@ class TestCrypto(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(loads(response.content)["key_type"], KeyType.MLDSA65)
 
-    def test_builder_api_mldsa_unavailable(self):
-        """ML-DSA generation failing at the OpenSSL level (FIPS provider without ML-DSA) is
-        reported as a validation error instead of a server error"""
-        self.client.force_login(create_test_admin_user())
-        with patch(
-            "authentik.crypto.builder.MLDSA65PrivateKey.generate",
-            side_effect=InternalError("Unknown OpenSSL error.", []),
-        ):
-            response = self.client.post(
-                reverse("authentik_api:certificatekeypair-generate"),
-                data={"common_name": generate_id(), "validity_days": 3, "alg": "mldsa65"},
-            )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("alg", loads(response.content))
-
     def test_import_key_unavailable(self):
-        """Importing a key whose algorithm OpenSSL cannot load (ML-DSA under a FIPS provider
-        without it) is a validation error, not a server error"""
+        """Importing a key whose algorithm OpenSSL cannot load is a validation error, not a
+        server error"""
         self.client.force_login(create_test_admin_user())
         cert = create_test_cert()
         with patch(
@@ -290,7 +301,6 @@ class TestCrypto(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("key_data", loads(response.content))
 
-    @skipIf(backend._fips_enabled, "The FIPS provider has no ML-DSA")
     def test_mldsa_key_type_validation(self):
         """ML-DSA keypairs are accepted for TLS, and rejected where nothing can sign with them"""
         builder = CertificateBuilder(generate_id())
