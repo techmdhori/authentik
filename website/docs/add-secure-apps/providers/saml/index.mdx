@@ -272,11 +272,22 @@ Use exactly these stages in order, with **Retry** for invalid responses.
 3. Authenticator Validation with **Deny** for users without a configured device and a zero last-authentication threshold.
 4. User Login with termination of other sessions disabled.
 
-Require all four stages. Skipped factors cannot complete a new sign-in.
-The authentication flow and its stage bindings must have no policy, user or group bindings.
-Planning starts before the new identity is known. If your authentication flow requires these controls, leave account selection disabled.
-Application and authorization-flow policies remain supported.
-Test these policies with each account before enabling selection for users.
+With no bindings on Authenticator Validation, every fresh sign-in requires MFA.
+For conditional MFA, use a dedicated flow and a dedicated stage binding. Avoid changing a flow shared with other providers.
+
+1. On the Authenticator Validation stage binding, disable evaluation during planning, enable evaluation when the stage runs and select **Any** for the policy engine mode.
+2. Bind each group that requires MFA directly to that binding. Include all groups granting administrative privileges, including delegated administration. Use enabled, positive group bindings without expiry or dry run.
+3. Test with an enrolled administrator, an unenrolled administrator and an unenrolled standard user before enabling this provider for others.
+
+After password verification, authentik checks the selected user's direct and inherited group memberships.
+A match requires a valid factor. This SAML path also requires MFA for authentik superusers regardless of the listed groups.
+Other users can sign in with their password alone. An empty list restores mandatory MFA for everyone.
+Changes to the group list or authenticator validation settings during sign-in invalidate the request. A user who gains a requirement for MFA before assertion issuance must restart sign-in if only a password was verified.
+
+Keep the authentication flow and its other stage bindings free of policy, user and group bindings.
+Expressions, direct user bindings and negated rules are unsupported. If you depend on these controls, leave account selection disabled.
+Application and authorization-flow policies remain supported. Existing SSO and passive requests do not perform fresh authentication.
+Use application authorization policies for access restrictions that must also apply to existing sessions.
 
 For an interactive request, **Continue as** uses the current session and checks authorization again.
 **Use another account** authenticates a new internal user with native Add User.

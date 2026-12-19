@@ -230,8 +230,8 @@ class SAMLProviderSerializer(ProviderSerializer):
                     {
                         "authentication_flow": _(
                             "Account selection requires a dedicated identification, password, "
-                            "mandatory MFA and user login flow without session termination or "
-                            "policy bindings on the authentication flow or its stages."
+                            "MFA validation and user login flow without session termination. "
+                            "Only positive group bindings evaluated at the MFA stage are supported."
                         )
                     }
                 )

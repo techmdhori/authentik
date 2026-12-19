@@ -3,10 +3,13 @@
 from dataclasses import asdict
 from datetime import timedelta
 from hashlib import sha256
+from json import dumps
 from urllib.parse import urlencode
 
 from django.core.exceptions import PermissionDenied
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.http import HttpResponse, HttpResponseBadRequest, QueryDict
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -22,6 +25,7 @@ from authentik.core.middleware import SESSION_KEY_IMPERSONATE_USER
 from authentik.core.models import AuthenticatedSession, UserSwitchingSession
 from authentik.events.models import Event, EventAction
 from authentik.flows.exceptions import EmptyFlowException, FlowNonApplicableException
+from authentik.flows.markers import StageMarker
 from authentik.flows.models import (
     FlowAuthenticationRequirement,
     FlowDesignation,
@@ -31,12 +35,13 @@ from authentik.flows.models import (
 )
 from authentik.flows.planner import (
     PLAN_CONTEXT_APPLICATION,
+    PLAN_CONTEXT_PENDING_USER,
     PLAN_CONTEXT_REDIRECT,
     PLAN_CONTEXT_USER_SWITCH_ADD_USER,
     FlowPlanner,
 )
 from authentik.lib.utils.time import timedelta_from_string
-from authentik.policies.models import PolicyBinding
+from authentik.policies.models import PolicyBinding, PolicyEngineMode
 from authentik.providers.saml.models import SAMLAccountSelection, SAMLBindings
 from authentik.providers.saml.processors.assertion import AssertionProcessor
 from authentik.providers.saml.processors.authn_request_parser import AuthNRequest
@@ -58,32 +63,92 @@ def digest(value):
     return sha256(value.encode()).hexdigest()
 
 
-def compatible(flow):
-    """Phase 1 only supports a dedicated local password + MFA flow."""
-    if not flow or flow.designation != FlowDesignation.AUTHENTICATION:
-        return False
-    bindings = list(FlowStageBinding.objects.filter(target=flow).order_by("order"))
-    if flow.authentication != FlowAuthenticationRequirement.NONE or any(
-        b.invalid_response_action != InvalidResponseAction.RETRY for b in bindings
-    ):
-        return False
-    # Planning runs as the original account before the target is identified.
-    # This includes direct user/group bindings, which flow.policies omits.
-    if PolicyBinding.objects.filter(
-        target_id__in=[flow.pbm_uuid, *(binding.pbm_uuid for binding in bindings)]
-    ).exists():
-        return False
-    stages = [b.stage for b in bindings]
-    return (
-        [type(s) for s in stages] == REQUIRED
-        and not stages[0].password_stage_id
-        and not stages[0].webauthn_stage_id
-        and not stages[0].passwordless_flow_id
-        and not stages[0].sources.exists()
-        and stages[2].not_configured_action == NotConfiguredAction.DENY
-        and not timedelta_from_string(stages[2].last_auth_threshold)
-        and not stages[3].terminate_other_sessions
+def validation_settings(binding):
+    """Bind the cached stage to the method restrictions in effect at sign-in."""
+    stage = binding.stage
+    settings = {f.attname: f.value_from_object(stage) for f in stage._meta.local_fields}
+    settings["binding"] = binding.pk
+    settings["allowed_types"] = list(
+        stage.webauthn_allowed_device_types.order_by("pk").values_list("pk", flat=True)
     )
+    return digest(dumps(settings, cls=DjangoJSONEncoder, sort_keys=True))
+
+
+def mfa_policy(flow) -> dict | None:
+    """None rejects the configuration. An empty group list requires MFA for everyone."""
+    if not flow or flow.designation != FlowDesignation.AUTHENTICATION:
+        return None
+    bindings = list(FlowStageBinding.objects.filter(target=flow).order_by("order"))
+    stages = [b.stage for b in bindings]
+    if (
+        flow.authentication != FlowAuthenticationRequirement.NONE
+        or any(b.invalid_response_action != InvalidResponseAction.RETRY for b in bindings)
+        or [type(s) for s in stages] != REQUIRED
+        or stages[0].password_stage_id
+        or stages[0].webauthn_stage_id
+        or stages[0].passwordless_flow_id
+        or stages[0].sources.exists()
+        or stages[2].not_configured_action != NotConfiguredAction.DENY
+        or timedelta_from_string(stages[2].last_auth_threshold)
+        or stages[3].terminate_other_sessions
+    ):
+        return None
+    # The planner still sees the browser user. Only accept positive group
+    # conditions deferred until the pending user has proved their password.
+    mfa = bindings[2]
+    groups = []
+    for rule in PolicyBinding.objects.including_expired().filter(
+        target_id__in=[flow.pbm_uuid, *(binding.pbm_uuid for binding in bindings)]
+    ):
+        if (
+            rule.target_id != mfa.pbm_uuid
+            or mfa.evaluate_on_plan
+            or not mfa.re_evaluate_policies
+            or mfa.policy_engine_mode != PolicyEngineMode.MODE_ANY
+            or not rule.group_id
+            or rule.user_id
+            or rule.policy_id
+            or not rule.enabled
+            or rule.dry_run
+            or rule.negate
+            or rule.expiring
+        ):
+            return None
+        groups.append(str(rule.group_id))
+    return {"groups": sorted(groups), "settings": validation_settings(mfa)}
+
+
+def compatible(flow):
+    return mfa_policy(flow) is not None
+
+
+def requires_mfa(user, groups):
+    # Fresh membership query includes inherited groups and avoids cached
+    # is_superuser values on the user serialized in the flow plan.
+    return not groups or user.all_groups().filter(Q(is_superuser=True) | Q(pk__in=groups)).exists()
+
+
+class SelectionMFAMarker(StageMarker):
+    """Never fall back to the current browser identity for this decision."""
+
+    def process(self, plan, binding, http_request):
+        user = plan.context.get(PLAN_CONTEXT_PENDING_USER)
+        if not user or not user.pk or plan.context.get("selection_password") != user.pk:
+            raise PermissionDenied
+        policy = plan.context["selection_policy"]
+        # Compare the cached challenge with the live method restrictions.
+        # Group changes are checked under the transaction lock before login.
+        live = FlowStageBinding.objects.get(pk=binding.pk)
+        if (
+            not isinstance(live.stage, AuthenticatorValidateStage)
+            or policy["settings"] != validation_settings(live)
+            or policy["settings"] != validation_settings(binding)
+        ):
+            raise PermissionDenied
+        required = requires_mfa(user, policy["groups"])
+        if plan.context.setdefault("selection_required", required) != required:
+            raise PermissionDenied
+        return binding if required else None
 
 
 def passive_failure(view, message):
@@ -144,13 +209,18 @@ def locked(request, token, state):
         or row.session_digest != digest(request.session.session_key or "")
         or not request.brand.flow_user_switch_id
         or not row.provider.account_selection
-        or not compatible(row.provider.authentication_flow)
+        or row.message.get("mfa_policy") is None
+        or row.message["mfa_policy"] != mfa_policy(row.provider.authentication_flow)
         or row.message["brand"] != str(request.brand.pk)
         or row.message["verification"] != str(row.provider.verification_kp_id)
         or row.message["authentication"] != str(row.provider.authentication_flow_id)
         or row.application.provider_id != row.provider_id
         or row.message["acs"] != row.provider.acs_url
         or row.principal != principal(request)
+    ):
+        raise PermissionDenied
+    if row.message.get("password_only") and requires_mfa(
+        request.user, row.message["mfa_policy"]["groups"]
     ):
         raise PermissionDenied
     return row
@@ -190,7 +260,8 @@ def begin(request, view):
         or view.continuous_login_hold_required()
     ):
         return passive_failure(view, message)
-    if not request.brand.flow_user_switch_id or not compatible(provider.authentication_flow):
+    policy = mfa_policy(provider.authentication_flow)
+    if not request.brand.flow_user_switch_id or policy is None:
         raise PermissionDenied
     if not request.session.session_key:
         request.session.create()
@@ -215,6 +286,7 @@ def begin(request, view):
                 principal=principal(request),
                 expires=now() + TTL,
                 message={
+                    "mfa_policy": policy,
                     "acs": provider.acs_url,
                     "request": asdict(message),
                     "brand": str(request.brand.pk),
@@ -239,10 +311,11 @@ def begin(request, view):
 
 def authenticate(request, row):
     flow = row.provider.authentication_flow
-    if not request.brand.flow_user_switch_id or not compatible(flow):
+    if not request.brand.flow_user_switch_id or row.message["mfa_policy"] != mfa_policy(flow):
         raise PermissionDenied
     context = {
         KEY: str(row.pk),
+        "selection_policy": row.message["mfa_policy"],
         PLAN_CONTEXT_APPLICATION: row.application,
         PLAN_CONTEXT_REDIRECT: endpoint(row),
     }
@@ -257,6 +330,7 @@ def authenticate(request, row):
         raise PermissionDenied from exc
     if [type(b.stage) for b in plan.bindings] != REQUIRED:
         raise PermissionDenied
+    plan.markers[2] = SelectionMFAMarker()
     row.state = "login"
     row.flow_id = flow.pk
     row.save()
@@ -309,7 +383,7 @@ def complete_login(stage, request, remember):
     """Guard native Add User before the first session mutation."""
     context = stage.executor.plan.context
     row = locked(request, context[KEY], "login")
-    user = context.get("pending_user")
+    user = context.get(PLAN_CONTEXT_PENDING_USER)
     flow = row.provider.authentication_flow
     if (
         row.flow_id != flow.pk
@@ -317,7 +391,7 @@ def complete_login(stage, request, remember):
         or not user
         or not user.is_active
         or context.get("selection_password") != user.pk
-        or context.get("selection_mfa") != user.pk
+        or context.get("selection_policy") != row.message["mfa_policy"]
         or stage.executor.current_stage.terminate_other_sessions
         or (row.principal and not context.get(PLAN_CONTEXT_USER_SWITCH_ADD_USER))
     ):
@@ -338,6 +412,12 @@ def complete_login(stage, request, remember):
     # Serialize with disablement and check the live account after credential verification.
     if not type(user).objects.select_for_update().filter(pk=user.pk, is_active=True).exists():
         raise PermissionDenied
+    required = requires_mfa(user, row.message["mfa_policy"]["groups"])
+    if context.get("selection_required") is not required or (
+        required and context.get("selection_mfa") != user.pk
+    ):
+        raise PermissionDenied
+    row.message["password_only"] = not required
     if row.principal and user.pk == request.user.pk:
         # A second Django login cycles the key and cascades deletion of the
         # existing SAML links. Scope fresh assurance to this assertion only.
@@ -387,6 +467,13 @@ def issue(stage, request):
         evidence = Event.objects.filter(pk=event_id, action=EventAction.FLOW_EXECUTION).first()
         if not evidence:
             raise PermissionDenied
+    # Authorization can run external policies. Recheck the selected identity
+    # after they return, immediately before building the assertion.
+    if row.message["mfa_policy"] != mfa_policy(row.provider.authentication_flow) or (
+        row.message.get("password_only")
+        and requires_mfa(request.user, row.message["mfa_policy"]["groups"])
+    ):
+        raise PermissionDenied
     response = stage.issue_response(request, evidence)
     finish(row)
     return response

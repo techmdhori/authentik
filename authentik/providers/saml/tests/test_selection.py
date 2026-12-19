@@ -4,6 +4,7 @@ from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
+from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 
 from defusedxml import ElementTree
@@ -14,7 +15,7 @@ from django.urls import reverse
 from django.utils.timezone import now
 
 from authentik.common.saml.parsers.verify import verify_enveloped_signature
-from authentik.core.models import Application, AuthenticatedSession
+from authentik.core.models import Application, AuthenticatedSession, Group
 from authentik.core.tests.utils import (
     create_test_brand,
     create_test_cert,
@@ -28,10 +29,12 @@ from authentik.flows.tests import FlowTestCase
 from authentik.lib.generators import generate_id
 from authentik.policies.dummy.models import DummyPolicy
 from authentik.policies.models import PolicyBinding
+from authentik.providers.saml.api.providers import SAMLProviderSerializer
 from authentik.providers.saml.models import SAMLAccountSelection, SAMLProvider, SAMLSession
 from authentik.providers.saml.tests.test_sessionless_slo import FORMAT, LogoutFixtures
 from authentik.providers.saml.utils.encoding import deflate_and_base64_encode
 from authentik.providers.saml.utils.time import get_time_string
+from authentik.stages.authenticator_email.models import AuthenticatorEmailStage, EmailDevice
 from authentik.stages.authenticator_static.models import StaticDevice, StaticToken
 from authentik.stages.authenticator_validate.models import AuthenticatorValidateStage
 from authentik.stages.consent.models import ConsentStage
@@ -209,6 +212,239 @@ class TestSelection(SelectionFixture, FlowTestCase):
         )
         return self.submit(url, "authenticator-validate", code=token)
 
+    def conditional(self, admin):
+        group = Group.objects.create(name="Require MFA")
+        admin.groups.add(group)
+        target = FlowStageBinding.objects.get(target=self.flow, stage=self.mfa)
+        return PolicyBinding.objects.create(target=target, order=0, group=group)
+
+    def password(self, url, user):
+        self.assertStageResponse(self.client.get(url), component="ak-stage-identification")
+        self.assertStageResponse(
+            self.submit(url, "identification", uid_field=user.username),
+            component="ak-stage-password",
+        )
+        return self.submit(url, "password", password=user.username)
+
+    def test_standard_to_admin(self):
+        self.conditional(self.b)
+        self.choose(self.start())
+        previous = SAMLSession.objects.get()
+        url = self.executor(self.choose(self.start(), "another"))
+        self.assertEqual(self.start().status_code, 409)
+        result = self.credentials(url, self.b)
+        self.assertContains(self.client.get(result.json()["to"]), "SAMLResponse")
+        previous.refresh_from_db()
+        self.assertFalse(previous.session.is_current)
+        self.assertTrue(SAMLSession.objects.get(user=self.b).session.is_current)
+
+    def test_admin_to_unenrolled_standard(self):
+        self.conditional(self.a)
+        self.choose(self.start())
+        previous = SAMLSession.objects.get()
+        url = self.executor(self.choose(self.start(), "another"))
+        result = self.password(url, self.b)
+        target = self.assertStageResponse(result, component="xak-flow-redirect")["to"]
+        response = self.client.get(target)
+        self.assertContains(response, "SAMLResponse")
+        xml = b64decode(response.context_data["attrs"]["SAMLResponse"])
+        self.assertNotIn(b"MobileTwoFactorContract", xml)
+        previous.refresh_from_db()
+        self.assertFalse(previous.session.is_current)
+        self.assertTrue(SAMLSession.objects.get(user=self.b).session.is_current)
+
+    def test_unenrolled_admin_denied(self):
+        self.conditional(self.b)
+        result = self.password(self.executor(self.choose(self.start(), "another")), self.b)
+        self.assertContains(result, "No (allowed) MFA authenticator configured")
+        self.assertEqual(AuthenticatedSession.objects.get().user, self.a)
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_unlisted_superuser_requires_mfa(self):
+        self.conditional(self.a)
+        self.b.groups.add(Group.objects.create(name="Root", is_superuser=True))
+        result = self.password(self.executor(self.choose(self.start(), "another")), self.b)
+        self.assertContains(result, "No (allowed) MFA authenticator configured")
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_conditional_invalid_credentials(self):
+        self.conditional(self.b)
+        self.check_bad_credentials()
+
+    def test_conditional_force_and_passive(self):
+        self.conditional(self.b)
+        self.assertContains(self.start('IsPassive="true"'), "SAMLResponse")
+        previous = SAMLSession.objects.get()
+        expiry = previous.session.session.expires
+        url = self.executor(self.start('ForceAuthn="true"'))
+        result = self.password(url, self.a)
+        self.assertContains(self.client.get(result.json()["to"]), "SAMLResponse")
+        previous.refresh_from_db()
+        self.assertEqual(previous.session.session.expires, expiry)
+        self.assertEqual(SAMLSession.objects.get().pk, previous.pk)
+
+    def test_promoted_before_resume(self):
+        rule = self.conditional(self.a)
+        url = self.executor(self.choose(self.start(), "another"))
+        result = self.password(url, self.b)
+        self.b.groups.add(rule.group)
+        self.assertEqual(self.client.get(result.json()["to"]).status_code, 403)
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_promoted_during_consent(self):
+        rule = self.conditional(self.a)
+        flow = self.provider.authorization_flow
+        FlowStageBinding.objects.create(
+            target=flow, stage=ConsentStage.objects.create(name=generate_id()), order=0
+        )
+        url = self.executor(self.choose(self.start(), "another"))
+        result = self.password(url, self.b)
+        redirect = self.client.get(result.json()["to"])
+        consent = (
+            reverse("authentik_api:flow-executor", kwargs={"flow_slug": flow.slug})
+            + "?"
+            + urlencode({"query": urlsplit(redirect.url).query})
+        )
+        self.assertStageResponse(self.client.get(consent), component="ak-stage-consent")
+        self.b.groups.add(rule.group)
+        denied = self.submit(
+            consent, "consent", token=self.get_flow_plan().context[PLAN_CONTEXT_CONSENT_TOKEN]
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_standard_still_requires_authorization(self):
+        self.conditional(self.a)
+        PolicyBinding.objects.create(target=self.app, order=0, user=self.a)
+        result = self.password(self.executor(self.choose(self.start(), "another")), self.b)
+        self.assertEqual(self.client.get(result.json()["to"]).status_code, 403)
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_inherited_group_requires_mfa(self):
+        rule = self.conditional(self.a)
+        child = Group.objects.create(name="Delegated administrators")
+        child.parents.add(rule.group)
+        self.b.groups.add(child)
+        result = self.password(self.executor(self.choose(self.start(), "another")), self.b)
+        self.assertContains(result, "No (allowed) MFA authenticator configured")
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_selected_admin_email(self):
+        self.conditional(self.b)
+        self.mfa.device_classes = ["email"]
+        self.mfa.save()
+        stage = AuthenticatorEmailStage.objects.create(name=generate_id(), use_global_settings=True)
+        device = EmailDevice.objects.create(
+            user=self.b, confirmed=True, stage=stage, email=self.b.email
+        )
+        url = self.executor(self.choose(self.start(), "another"))
+        challenge = self.assertStageResponse(
+            self.password(url, self.b), component="ak-stage-authenticator-validate"
+        )
+        selected = challenge["device_challenges"][0]
+        self.assertEqual(selected["device_class"], "email")
+        self.assertEqual(selected["device_uid"], str(device.pk))
+        with patch.object(AuthenticatorEmailStage, "send") as send:
+            self.submit(url, "authenticator-validate", selected_challenge=selected)
+            send.assert_called_once_with(device)
+        device.refresh_from_db()
+        self.assertFalse(SAMLSession.objects.exists())
+        result = self.submit(url, "authenticator-validate", code=device.token)
+        self.assertContains(self.client.get(result.json()["to"]), "SAMLResponse")
+        self.assertEqual(SAMLSession.objects.get().user, self.b)
+
+    def test_method_removed_during_challenge(self):
+        self.conditional(self.b)
+        token = generate_id()
+        StaticToken.objects.create(device=StaticDevice.objects.create(user=self.b), token=token)
+        url = self.executor(self.choose(self.start(), "another"))
+        self.assertStageResponse(
+            self.password(url, self.b), component="ak-stage-authenticator-validate"
+        )
+        self.mfa.device_classes = ["email"]
+        self.mfa.save()
+        result = self.submit(url, "authenticator-validate", code=token)
+        self.assertNotContains(result, "SAMLResponse")
+        self.assertEqual(AuthenticatedSession.objects.get().user, self.a)
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_method_removed_before_resume(self):
+        self.conditional(self.b)
+        result = self.credentials(self.executor(self.choose(self.start(), "another")), self.b)
+        self.mfa.device_classes = ["email"]
+        self.mfa.save()
+        self.assertEqual(self.client.get(result.json()["to"]).status_code, 403)
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_admin_force_authn(self):
+        self.conditional(self.a)
+        self.choose(self.start())
+        original = SAMLSession.objects.get()
+        expiry = original.session.session.expires
+        url = self.executor(self.start('ForceAuthn="true"'))
+        result = self.credentials(url, self.a)
+        response = self.client.get(result.json()["to"])
+        xml = ElementTree.fromstring(b64decode(response.context_data["attrs"]["SAMLResponse"]))
+        self.assertEqual(
+            xml.find(".//{*}AuthnStatement").get("SessionIndex"), original.session_index
+        )
+        self.assertEqual(SAMLSession.objects.get().pk, original.pk)
+        self.assertEqual(AuthenticatedSession.objects.get().session.expires, expiry)
+        self.assertEqual(AuthenticatedSession.objects.get().user, self.a)
+
+    def test_group_rule_changed_during_login(self):
+        rule = self.conditional(self.a)
+        url = self.executor(self.choose(self.start(), "another"))
+        rule.delete()
+        self.assertEqual(self.password(url, self.b).status_code, 403)
+        self.assertEqual(AuthenticatedSession.objects.get().user, self.a)
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_conditional_provider_validation(self):
+        rule = self.conditional(self.a)
+
+        def serializer():
+            return SAMLProviderSerializer(
+                self.provider, data={"account_selection": True}, partial=True
+            )
+
+        allowed = serializer()
+        self.assertTrue(allowed.is_valid(), allowed.errors)
+        rule.negate = True
+        rule.save()
+        denied = serializer()
+        self.assertFalse(denied.is_valid())
+        self.assertIn("authentication_flow", denied.errors)
+
+    def test_mfa_removed_while_challenged(self):
+        rule = self.conditional(self.b)
+        url = self.executor(self.choose(self.start(), "another"))
+        token = generate_id()
+        StaticToken.objects.create(device=StaticDevice.objects.create(user=self.b), token=token)
+        self.assertStageResponse(
+            self.password(url, self.b), component="ak-stage-authenticator-validate"
+        )
+        self.b.groups.remove(rule.group)
+        result = self.submit(url, "authenticator-validate", code=token)
+        self.assertNotContains(result, "SAMLResponse")
+        self.assertEqual(AuthenticatedSession.objects.get().user, self.a)
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_unsupported_conditional_rules(self):
+        rule = self.conditional(self.a)
+        for attr in ("negate", "dry_run", "enabled"):
+            with self.subTest(attr=attr):
+                setattr(rule, attr, attr != "enabled")
+                rule.save()
+                self.assertEqual(self.start().status_code, 403)
+                setattr(rule, attr, attr == "enabled")
+        rule.save()
+        target = FlowStageBinding.objects.get(target=self.flow, stage=self.mfa)
+        target.evaluate_on_plan = True
+        target.save()
+        self.assertEqual(self.start().status_code, 403)
+        self.assertFalse(SAMLAccountSelection.objects.exists())
+
     def test_new_account(self):
         self.choose(self.start())
         old = SAMLSession.objects.get()
@@ -356,6 +592,9 @@ class TestSelection(SelectionFixture, FlowTestCase):
         self.assertFalse(SAMLSession.objects.exists())
 
     def test_bad_password_and_mfa(self):
+        self.check_bad_credentials()
+
+    def check_bad_credentials(self):
         url = self.executor(self.choose(self.start(), "another"))
         self.client.get(url)
         self.submit(url, "identification", uid_field=self.b.username)
