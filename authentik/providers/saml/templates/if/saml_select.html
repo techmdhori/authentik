@@ -1,0 +1,29 @@
+{% load i18n %}{% get_current_language as LANGUAGE_CODE %}<!doctype html>
+<html lang="{{ LANGUAGE_CODE }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>{% trans "Choose an account" %}</title>
+    <style>
+        body { font: 1rem/1.5 system-ui; background: #edf2f7; color: #17263b; margin: 0; }
+        main { margin: 12vh auto; width: min(85%, 24rem); padding: 2rem; background: white; border-radius: .75rem; box-shadow: 0 .5rem 2rem #18375814; }
+        h1 { font-size: 1.5rem; margin: 0 0 1.5rem; overflow-wrap: anywhere; }
+        button { display: block; width: 100%; font: inherit; color: #164886; background: white; border: 1px solid #164886; padding: .75rem; border-radius: .35rem; margin-top: .75rem; cursor: pointer; overflow-wrap: anywhere; }
+        button:first-of-type { background: #164886; color: white; }
+        button:last-child { border: none; }
+        button:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+<main>
+    <h1>{% blocktrans with name=application.name %}Sign in to {{ name }}{% endblocktrans %}</h1>
+    <form method="post" action="{{ action }}">
+        {% csrf_token %}
+        <button name="choice" value="continue">{% blocktrans with username=request.user.username %}Continue as {{ username }}{% endblocktrans %}</button>
+        <button name="choice" value="another">{% trans "Use another account" %}</button>
+        <button name="choice" value="cancel">{% trans "Cancel" %}</button>
+    </form>
+</main>
+</body>
+</html>

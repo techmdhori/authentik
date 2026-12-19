@@ -4,6 +4,7 @@ from django.urls import path
 
 from authentik.providers.saml.api.property_mappings import SAMLPropertyMappingViewSet
 from authentik.providers.saml.api.providers import SAMLProviderViewSet
+from authentik.providers.saml.selection import resume
 from authentik.providers.saml.views import metadata, sso, unified
 from authentik.providers.saml.views.sp_slo import (
     SPInitiatedSLOBindingPOSTView,
@@ -11,6 +12,7 @@ from authentik.providers.saml.views.sp_slo import (
 )
 
 urlpatterns = [
+    path("<slug:application_slug>/select/<uuid:token>/", resume, name="select"),
     # Unified Endpoint - handles SSO and SLO based on message type
     path(
         "<slug:application_slug>/",

@@ -20495,6 +20495,10 @@ paths:
       description: SAMLProvider Viewset
       parameters:
       - in: query
+        name: account_selection
+        schema:
+          type: boolean
+      - in: query
         name: acs_url
         schema:
           type: string
@@ -21694,6 +21698,10 @@ paths:
       operationId: providers_wsfed_list
       description: WSFederationProvider Viewset
       parameters:
+      - in: query
+        name: account_selection
+        schema:
+          type: boolean
       - in: query
         name: acs_url
         schema:
@@ -54538,6 +54546,8 @@ components:
           type: boolean
         sign_logout_response:
           type: boolean
+        account_selection:
+          type: boolean
         ignore_force_authn:
           type: boolean
           description: When enabled, the ForceAuthn attribute set by the Service Provider
@@ -58613,6 +58623,8 @@ components:
           type: boolean
         sign_logout_response:
           type: boolean
+        account_selection:
+          type: boolean
         ignore_force_authn:
           type: boolean
           description: When enabled, the ForceAuthn attribute set by the Service Provider
@@ -58851,6 +58863,8 @@ components:
         sign_logout_request:
           type: boolean
         sign_logout_response:
+          type: boolean
+        account_selection:
           type: boolean
         ignore_force_authn:
           type: boolean

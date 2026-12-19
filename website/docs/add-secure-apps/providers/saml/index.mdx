@@ -258,6 +258,45 @@ For SPs that always set `ForceAuthn="true"` and provide no way to disable it, en
 
 This setting affects only that provider. The assertion's `AuthnInstant` attribute still records the actual authentication time, allowing SPs to detect that re-authentication did not occur.
 
+## Account selection for SP-initiated sign-in
+
+**Offer account selection** (`account_selection`) is off by default.
+Enable it on individual SAML providers after applying migration `0028_account_selection` and upgrading all servers and workers.
+Configure a user switching flow on the brand and leave **Ignore ForceAuthn** off.
+
+Assign the provider a dedicated authentication flow with authentication requirement **None**.
+Use exactly these stages in order, with **Retry** for invalid responses.
+
+1. Identification without embedded password, WebAuthn, passwordless flow or external sources.
+2. Password.
+3. Authenticator Validation with **Deny** for users without a configured device and a zero last-authentication threshold.
+4. User Login with termination of other sessions disabled.
+
+Require all four stages. Skipped factors cannot complete a new sign-in.
+The authentication flow and its stage bindings must have no policy, user or group bindings.
+Planning starts before the new identity is known. If your authentication flow requires these controls, leave account selection disabled.
+Application and authorization-flow policies remain supported.
+Test these policies with each account before enabling selection for users.
+
+For an interactive request, **Continue as** uses the current session and checks authorization again.
+**Use another account** authenticates a new internal user with native Add User.
+It makes the new user active across this browser's tabs.
+If the intended account already has an inactive session in this browser, sign-in stops to preserve its associations.
+Switch to it in authentik before starting a new request, or use a separate browser profile.
+Adding an account does not sign out the previous account or control the SP's own cookies.
+
+Anonymous and `ForceAuthn` requests require authentication.
+Reauthenticating the current user records a flow event and applies the fresh authentication time to this assertion only.
+It does not renew the browser login or replace its SAML associations.
+A passive request never displays the chooser. It returns `NoPassive` when fresh authentication is required, no active account is available or the authorization flow has bound stages.
+Use a top-level browser window with first-party cookies for interactive requests.
+Only one selection can be pending per browser switching group.
+Cancel at the chooser or allow an abandoned request to expire after ten minutes before retrying with a new request ID.
+
+To disable selection, turn off the provider setting before downgrading.
+Allow pending requests to expire. The migration adds a separate temporary request table and a default-false provider column.
+Reversing it removes those settings and pending requests.
+
 ## AuthnContextClassRef
 
 The AuthnContextClassRef attribute appears in the SAML assertion and contains a URI that describes the assurance level, such as password, multi-factor, or smartcard authentication. SPs use this information to understand and verify how the user was authenticated by an IdP.

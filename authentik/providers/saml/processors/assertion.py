@@ -67,7 +67,14 @@ class AssertionProcessor:
     issuer: str
     session_not_on_or_after_datetime: datetime
 
-    def __init__(self, provider: SAMLProvider, request: HttpRequest, auth_n_request: AuthNRequest):
+    def __init__(
+        self,
+        provider: SAMLProvider,
+        request: HttpRequest,
+        auth_n_request: AuthNRequest,
+        *,
+        evidence: Event | None = None,
+    ):
         self.provider = provider
         self.http_request = request
         self.auth_n_request = auth_n_request
@@ -76,10 +83,10 @@ class AssertionProcessor:
         self._assertion_id = get_random_id()
         self._response_id = get_random_id()
 
-        _login_event = get_login_event(self.http_request)
+        self.login_event = evidence or get_login_event(self.http_request)
         _login_time = now()
-        if _login_event:
-            _login_time = _login_event.created
+        if self.login_event:
+            _login_time = self.login_event.created
         self._auth_instant = get_time_string(_login_time)
         self._valid_not_before = get_time_string(
             timedelta_from_string(self.provider.assertion_valid_not_before)
@@ -177,7 +184,7 @@ class AssertionProcessor:
             auth_n_context, f"{{{NS_SAML_ASSERTION}}}AuthnContextClassRef"
         )
         auth_n_context_class_ref.text = "urn:oasis:names:tc:SAML:2.0:ac:classes:unspecified"
-        event = get_login_event(self.http_request)
+        event = self.login_event
         if event:
             method = event.context.get(PLAN_CONTEXT_METHOD, "")
             method_args = event.context.get(PLAN_CONTEXT_METHOD_ARGS, {})
@@ -347,7 +354,7 @@ class AssertionProcessor:
         assertion.append(self.get_attributes())
         return assertion
 
-    def get_response(self) -> Element:
+    def get_response(self, *, no_passive=False) -> Element:
         """Generate Root response element"""
         response = Element(f"{{{NS_SAML_PROTOCOL}}}Response", nsmap=NS_MAP)
         response.attrib["Version"] = "2.0"
@@ -373,6 +380,14 @@ class AssertionProcessor:
 
         status = SubElement(response, f"{{{NS_SAML_PROTOCOL}}}Status")
         status_code = SubElement(status, f"{{{NS_SAML_PROTOCOL}}}StatusCode")
+        if no_passive:
+            status_code.attrib["Value"] = "urn:oasis:names:tc:SAML:2.0:status:Responder"
+            SubElement(
+                status_code,
+                f"{{{NS_SAML_PROTOCOL}}}StatusCode",
+                Value="urn:oasis:names:tc:SAML:2.0:status:NoPassive",
+            )
+            return response
         status_code.attrib["Value"] = "urn:oasis:names:tc:SAML:2.0:status:Success"
 
         response.append(self.get_assertion())
@@ -424,6 +439,13 @@ class AssertionProcessor:
             raise InvalidEncryption() from exc
 
         container.append(enc_data)
+
+    def passive_failure(self) -> str:
+        """No assertion, even for providers using assertion encryption."""
+        response = self.get_response(no_passive=True)
+        if self.provider.signing_kp and self.provider.sign_response:
+            self._sign(response)
+        return etree.tostring(response, encoding="unicode")
 
     def build_response(self) -> str:
         """Build string XML Response and sign if signing is enabled."""

@@ -165,6 +165,24 @@ class FlowExecutorView(APIView):
         # in `dispatch`, and super().dispatch would call it again
         return self.request or request
 
+    def flow_parameters(self, request):
+        """A stale tab must not submit to a different account-selection flow."""
+        from django.core.exceptions import PermissionDenied
+
+        params = QueryDict(request.GET.get(QS_QUERY, ""))
+        active = request.session.get(SESSION_KEY_PLAN)
+        selection = active.context.get("saml_selection") if active else None
+        if (selection and active.flow_pk == self.flow.pk.hex) or "saml_selection" in params:
+            if (
+                not selection
+                or params.getlist("saml_selection") != [selection]
+                or set(params) - {"saml_selection", "inspector"}
+                or active.flow_pk != self.flow.pk.hex
+            ):
+                raise PermissionDenied
+            request.session.preserve_login_expiry()
+        return params
+
     def dispatch(self, request: HttpRequest, flow_slug: str) -> HttpResponse:
         self.request = super().initialize_request(request)
         self.initial(self.request)
@@ -173,7 +191,7 @@ class FlowExecutorView(APIView):
             op="authentik.flow.executor.dispatch", name=self.flow.slug
         ) as span:
             span.set_data("authentik Flow", self.flow.slug)
-            get_params = QueryDict(request.GET.get(QS_QUERY, ""))
+            get_params = self.flow_parameters(request)
             if QS_KEY_TOKEN in get_params:
                 plan = self._check_flow_token(get_params[QS_KEY_TOKEN])
                 if plan:

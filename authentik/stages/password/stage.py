@@ -152,6 +152,8 @@ class PasswordChallengeResponse(ChallengeResponse):
                 error = executor.current_stage.last_attempt_warning_message or error
             raise ValidationError(error, "invalid")
         # User instance returned from authenticate() has .backend property set
+        if "saml_selection" in executor.plan.context:
+            executor.plan.context["selection_password"] = result.user.pk
         executor.plan.context[PLAN_CONTEXT_PENDING_USER] = result.user
         executor.plan.context[PLAN_CONTEXT_AUTHENTICATION_BACKEND] = result.user.backend
         return password

@@ -273,6 +273,8 @@ class SAMLProvider(Provider):
     sign_logout_request = models.BooleanField(default=False)
     sign_logout_response = models.BooleanField(default=False)
 
+    account_selection = models.BooleanField(default=False, db_default=False)
+
     ignore_force_authn = models.BooleanField(
         default=False,
         db_default=False,
@@ -431,3 +433,18 @@ class SAMLSession(InternallyManagedMixin, SerializerModel, ExpiringModel):
             models.Index(fields=["provider", "user"]),
             models.Index(fields=["session"]),
         ]
+
+
+class SAMLAccountSelection(ExpiringModel):
+    """One browser-bound SAML exchange. Retain consumed IDs until expiry."""
+
+    token = models.UUIDField(primary_key=True, default=uuid4)
+    provider = models.ForeignKey(SAMLProvider, on_delete=models.CASCADE)
+    application = models.ForeignKey("authentik_core.Application", on_delete=models.CASCADE)
+    request_digest = models.CharField(max_length=64, unique=True)
+    owner = models.CharField(max_length=64, unique=True, null=True)
+    session_digest = models.CharField(max_length=64)
+    message = models.JSONField()
+    state = models.CharField(max_length=16, default="choice")
+    flow_id = models.UUIDField(null=True)
+    principal = models.UUIDField(null=True)

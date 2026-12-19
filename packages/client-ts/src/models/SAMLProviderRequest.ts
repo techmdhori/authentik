@@ -123,6 +123,7 @@ export interface SAMLProviderRequest {
     signResponse?: boolean;
     signLogoutRequest?: boolean;
     signLogoutResponse?: boolean;
+    accountSelection?: boolean;
     /**
      * When enabled, the ForceAuthn attribute set by the Service Provider on an AuthnRequest is
      * ignored and an existing session is used. When disabled, ForceAuthn requires the user to
@@ -280,6 +281,7 @@ export function SAMLProviderRequestFromJSONTyped(
             json["sign_logout_request"] == null ? undefined : json["sign_logout_request"],
         signLogoutResponse:
             json["sign_logout_response"] == null ? undefined : json["sign_logout_response"],
+        accountSelection: json["account_selection"] == null ? undefined : json["account_selection"],
         ignoreForceAuthn:
             json["ignore_force_authn"] == null ? undefined : json["ignore_force_authn"],
         spBinding:
@@ -342,6 +344,7 @@ export function SAMLProviderRequestToJSONTyped(
         sign_response: value["signResponse"],
         sign_logout_request: value["signLogoutRequest"],
         sign_logout_response: value["signLogoutResponse"],
+        account_selection: value["accountSelection"],
         ignore_force_authn: value["ignoreForceAuthn"],
         sp_binding: SAMLBindingsEnumToJSON(value["spBinding"]),
         sls_binding: SAMLBindingsEnumToJSON(value["slsBinding"]),

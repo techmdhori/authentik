@@ -1092,6 +1092,7 @@ export interface ProvidersSamlImportMetadataCreateRequest {
 }
 
 export interface ProvidersSamlListRequest {
+    accountSelection?: boolean;
     acsUrl?: string;
     allowSessionlessSlo?: boolean;
     assertionValidNotBefore?: string;
@@ -1441,6 +1442,7 @@ export interface ProvidersWsfedDestroyRequest {
 }
 
 export interface ProvidersWsfedListRequest {
+    accountSelection?: boolean;
     acsUrl?: string;
     allowSessionlessSlo?: boolean;
     assertionValidNotBefore?: string;
@@ -7864,6 +7866,10 @@ export class ProvidersApi extends runtime.BaseAPI {
     ): Promise<runtime.RequestOpts> {
         const queryParameters: any = {};
 
+        if (requestParameters["accountSelection"] != null) {
+            queryParameters["account_selection"] = requestParameters["accountSelection"];
+        }
+
         if (requestParameters["acsUrl"] != null) {
             queryParameters["acs_url"] = requestParameters["acsUrl"];
         }
@@ -10377,6 +10383,10 @@ export class ProvidersApi extends runtime.BaseAPI {
         requestParameters: ProvidersWsfedListRequest,
     ): Promise<runtime.RequestOpts> {
         const queryParameters: any = {};
+
+        if (requestParameters["accountSelection"] != null) {
+            queryParameters["account_selection"] = requestParameters["accountSelection"];
+        }
 
         if (requestParameters["acsUrl"] != null) {
             queryParameters["acs_url"] = requestParameters["acsUrl"];

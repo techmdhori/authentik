@@ -222,6 +222,24 @@ class SAMLProviderSerializer(ProviderSerializer):
         def effective(key):
             return attrs.get(key, getattr(self.instance, key, None))
 
+        if effective("account_selection"):
+            from authentik.providers.saml.selection import compatible
+
+            if not compatible(effective("authentication_flow")):
+                raise ValidationError(
+                    {
+                        "authentication_flow": _(
+                            "Account selection requires a dedicated identification, password, "
+                            "mandatory MFA and user login flow without session termination or "
+                            "policy bindings on the authentication flow or its stages."
+                        )
+                    }
+                )
+            if effective("ignore_force_authn"):
+                raise ValidationError(
+                    {"ignore_force_authn": _("Account selection honors ForceAuthn.")}
+                )
+
         if effective("allow_sessionless_slo"):
             from authentik.providers.saml.sessionless import MAX_CERTS, compatible_flow
 
@@ -298,6 +316,7 @@ class SAMLProviderSerializer(ProviderSerializer):
             "sign_response",
             "sign_logout_request",
             "sign_logout_response",
+            "account_selection",
             "ignore_force_authn",
             "sp_binding",
             "sls_binding",

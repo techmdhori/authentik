@@ -163,6 +163,13 @@ class UserLoginStageView(ChallengeStageView):
             self.request.session[SESSION_KEY_GET] = flow_query_params
 
     def do_login(self, request: HttpRequest, remember: bool | None = None) -> HttpResponse:
+        if "saml_selection" in self.executor.plan.context:
+            from authentik.providers.saml.selection import complete_login
+
+            return complete_login(self, request, remember)
+        return self.login_pending(request, remember)
+
+    def login_pending(self, request, remember):
         """Attach the currently pending user to the current session.
         `remember` Argument should be `None` if not configured, otherwise set to `True`/`False`
         representative of the user's choice."""
@@ -219,7 +226,7 @@ class UserLoginStageView(ChallengeStageView):
             and self.request.user.pk != user.pk
         ):
             self._start_new_session()
-            if user_switching_token:
+            if user_switching_token and "saml_selection" not in self.executor.plan.context:
                 Session.objects.filter(
                     authenticatedsession__user=user,
                     authenticatedsession__user_switching_session_id=user_switching_token,

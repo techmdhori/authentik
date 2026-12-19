@@ -25,6 +25,24 @@ class SessionStore(SessionBase):
         }
         self.expiry_extended = False
 
+    def preserve_login_expiry(self):
+        """Cap saves for this request only, retaining browser-close cookie semantics."""
+        login = self.get("authenticatedsession")
+        if login and login.session_id == self.session_key:
+            self._expiry_limit = login.session.expires
+
+    def get_expiry_date(self, **kwargs):
+        expiry = super().get_expiry_date(**kwargs)
+        limit = getattr(self, "_expiry_limit", None)
+        return min(expiry, limit) if limit else expiry
+
+    def get_expiry_age(self, **kwargs):
+        age = super().get_expiry_age(**kwargs)
+        limit = getattr(self, "_expiry_limit", None)
+        if limit:
+            return min(age, super().get_expiry_age(**{**kwargs, "expiry": limit}))
+        return age
+
     def extend_expiry(self):
         """Extend the session's expiry without saving its data.
 

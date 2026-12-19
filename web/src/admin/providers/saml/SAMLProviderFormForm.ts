@@ -384,6 +384,12 @@ export function renderForm({
                     )}
                 ></ak-radio-input>
                 <ak-switch-input
+                    name="accountSelection"
+                    label=${msg("Offer account selection")}
+                    ?checked=${provider.accountSelection ?? false}
+                    help=${msg("Let users continue with their current account or authenticate a new internal account. Requires native user switching and a dedicated password and MFA flow. Existing inactive accounts cannot be replaced.")}
+                ></ak-switch-input>
+                <ak-switch-input
                     name="ignoreForceAuthn"
                     label=${msg("Ignore ForceAuthn")}
                     ?checked=${provider.ignoreForceAuthn ?? false}

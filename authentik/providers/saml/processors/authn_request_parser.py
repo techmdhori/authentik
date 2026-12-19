@@ -37,6 +37,7 @@ class AuthNRequest:
     name_id_policy: str = SAML_NAME_ID_FORMAT_UNSPECIFIED
 
     force_authn: bool = False
+    is_passive: bool = False
 
 
 class AuthNRequestParser:
@@ -84,10 +85,28 @@ class AuthNRequestParser:
         # `ForceAuthn` is an optional attribute. When true, the SP requires the IdP to
         # actively re-authenticate the user instead of relying on an existing session
         # (SAML 2.0 core §3.4.1).
-        force_authn = root.attrib.get("ForceAuthn", "false").lower() == "true"
+        def flag(key):
+            value = root.get(key, "false").strip()
+            if value not in ("true", "false", "1", "0"):
+                raise CannotHandleAssertion(ERROR_CANNOT_DECODE_REQUEST, detail="Invalid boolean")
+            return value in ("true", "1")
 
+        selection = self.provider.account_selection
+        if selection and (
+            root.tag != f"{{{NS_SAML_PROTOCOL}}}AuthnRequest"
+            or root.get("Version") != "2.0"
+            or not root.get("ID").strip()
+        ):
+            raise CannotHandleAssertion(ERROR_CANNOT_DECODE_REQUEST, detail="Invalid AuthnRequest")
         auth_n_request = AuthNRequest(
-            id=root.attrib["ID"], relay_state=relay_state, force_authn=force_authn
+            id=root.attrib["ID"],
+            relay_state=relay_state,
+            force_authn=(
+                flag("ForceAuthn")
+                if selection
+                else root.get("ForceAuthn", "false").lower() == "true"
+            ),
+            is_passive=selection and flag("IsPassive"),
         )
 
         # Check if AuthnRequest has a NameID Policy object

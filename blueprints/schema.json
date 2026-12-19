@@ -11763,6 +11763,10 @@
                     "type": "boolean",
                     "title": "Sign logout response"
                 },
+                "account_selection": {
+                    "type": "boolean",
+                    "title": "Account selection"
+                },
                 "ignore_force_authn": {
                     "type": "boolean",
                     "title": "Ignore force authn",

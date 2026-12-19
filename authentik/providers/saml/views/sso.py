@@ -51,6 +51,15 @@ class SAMLSSOView(PolicyAccessView):
         super().__init__(**kwargs)
         self.plan_context = {}
 
+    def dispatch(self, request, *args, **kwargs):
+        if not isinstance(self, SAMLSSOBindingInitView):
+            self.resolve_provider_application()
+            if self.provider.account_selection:
+                from authentik.providers.saml.selection import begin
+
+                return begin(request, self)
+        return super().dispatch(request, *args, **kwargs)
+
     def resolve_provider_application(self):
         self.application = get_object_or_404(Application, slug=self.kwargs["application_slug"])
         self.provider: SAMLProvider = get_object_or_404(
@@ -114,9 +123,14 @@ class SAMLSSOView(PolicyAccessView):
             reauth_response = self.check_force_authn(request)
             if reauth_response:
                 return reauth_response
-        # Regardless, we start the planner and return to it
+        return self.authorize(request)
+
+    def authorize(self, request, *, selection=False):
+        """Run the configured authorization flow for the verified identity."""
         planner = FlowPlanner(self.provider.authorization_flow)
         planner.allow_empty_flows = True
+        if selection:
+            planner.use_cache = False
         try:
             plan = planner.plan(
                 request,
@@ -135,7 +149,7 @@ class SAMLSSOView(PolicyAccessView):
         return plan.to_redirect(
             request,
             self.provider.authorization_flow,
-            next=self.get_resume_url(),
+            next=None if selection else self.get_resume_url(),
             allowed_silent_types=(
                 [SAMLFlowFinalView]
                 if self.provider.sp_binding in [SAMLBindings.POST, SAMLBindings.REDIRECT]
@@ -206,7 +220,7 @@ class SAMLSSOBindingPOSTView(SAMLSSOView):
         # Restore the post body from the session
         # This happens when using POST bindings but the user isn't logged in
         # (user gets redirected and POST body is 'lost')
-        if SESSION_KEY_POST in self.request.session:
+        if not self.provider.account_selection and SESSION_KEY_POST in self.request.session:
             payload = self.request.session.pop(SESSION_KEY_POST)
         if REQUEST_KEY_SAML_REQUEST not in payload:
             LOGGER.info("SAML payload missing")

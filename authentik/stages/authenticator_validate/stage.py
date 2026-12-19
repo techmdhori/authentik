@@ -447,4 +447,11 @@ class AuthenticatorValidateStageView(ChallengeStageView):
                     "device_type": webauthn_device.device_type,
                 }
             )
+        if (
+            "saml_selection" in self.executor.plan.context
+            and user
+            and response.device
+            and response.device.user_id == user.pk
+        ):
+            self.executor.plan.context["selection_mfa"] = user.pk
         return self.set_valid_mfa_cookie(response.device)

@@ -1,6 +1,8 @@
 """authentik SAML IDP Views"""
 
+from django.core.exceptions import PermissionDenied
 from django.core.validators import URLValidator
+from django.db import OperationalError
 from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect
@@ -69,6 +71,13 @@ class SAMLFlowFinalView(ChallengeStageView):
         return bad_request_message(self.request, message)
 
     def get(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
+        if "saml_selection" in self.executor.plan.context:
+            from authentik.providers.saml.selection import issue
+
+            return issue(self, request)
+        return self.issue_response(request)
+
+    def issue_response(self, request, evidence=None):
         application: Application = self.executor.plan.context[PLAN_CONTEXT_APPLICATION]
         provider: SAMLProvider = get_object_or_404(SAMLProvider, pk=application.provider_id)
         if PLAN_CONTEXT_SAML_AUTH_N_REQUEST not in self.executor.plan.context:
@@ -79,19 +88,37 @@ class SAMLFlowFinalView(ChallengeStageView):
 
         auth_n_request: AuthNRequest = self.executor.plan.context[PLAN_CONTEXT_SAML_AUTH_N_REQUEST]
         try:
-            processor = AssertionProcessor(provider, request, auth_n_request)
+            processor = AssertionProcessor(provider, request, auth_n_request, evidence=evidence)
             response = processor.build_response()
 
             # Create SAMLSession to track this login
             auth_session = AuthenticatedSession.from_request(request, request.user)
+            if not auth_session and "saml_selection" in self.executor.plan.context:
+                raise PermissionDenied
             if auth_session:
-                # Since samlsessions should only exist uniquely for an active session and a provider
-                # any existing combination is likely an old, dead session
-                SAMLSession.objects.filter(
-                    session_index=processor.session_index, provider=provider
-                ).delete()
+                selection = "saml_selection" in self.executor.plan.context
+                sessions = (
+                    SAMLSession.objects.including_expired() if selection else SAMLSession.objects
+                )
+                existing = sessions.filter(session_index=processor.session_index, provider=provider)
+                if selection:
+                    # SLO locks the association before the authenticated session.
+                    # Yield to a concurrent logout instead of waiting in reverse order.
+                    try:
+                        previous = existing.select_for_update(nowait=True).first()
+                    except OperationalError as exc:
+                        raise PermissionDenied from exc
+                    if previous and (
+                        previous.session_id != auth_session.pk
+                        or previous.user_id != request.user.pk
+                        or previous.name_id != processor.name_id
+                        or previous.name_id_format != processor.name_id_format
+                    ):
+                        raise PermissionDenied
+                else:
+                    existing.delete()
 
-                SAMLSession.objects.update_or_create(
+                sessions.update_or_create(
                     session_index=processor.session_index,
                     provider=provider,
                     defaults={
