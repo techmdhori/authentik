@@ -18,7 +18,7 @@ from django.utils.translation import gettext as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.clickjacking import xframe_options_deny
 from django.views.decorators.csrf import csrf_protect
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.http import require_GET, require_http_methods
 
 from authentik.core import user_switching
 from authentik.core.middleware import SESSION_KEY_IMPERSONATE_USER
@@ -304,9 +304,35 @@ def begin(request, view):
         return authorize(request, row)
     if not row.principal or message.force_authn:
         return authenticate(request, row)
-    return render(
+    if request.method == "POST":
+        # Leave the cross-site SAML POST behind. Reloading the chooser must
+        # never resubmit the AuthnRequest or create another transaction.
+        response = redirect(
+            "authentik_providers_saml:chooser", application_slug=row.application.slug, token=row.pk
+        )
+        response.status_code = 303
+        return response
+    return render_chooser(request, row)
+
+
+def render_chooser(request, row):
+    response = render(
         request, "if/saml_select.html", {"action": endpoint(row), "application": row.application}
     )
+    # no-referrer makes browsers serialize the Origin of form POSTs as null.
+    response["Referrer-Policy"] = "same-origin"
+    return response
+
+
+@never_cache
+@xframe_options_deny
+@require_GET
+@transaction.atomic
+def chooser(request, application_slug, token):
+    row = locked(request, token, "choice")
+    if row.application.slug != application_slug or not row.principal:
+        raise PermissionDenied
+    return render_chooser(request, row)
 
 
 def authenticate(request, row):

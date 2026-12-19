@@ -3,6 +3,7 @@
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from http import HTTPStatus
 from threading import Barrier
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
@@ -82,7 +83,7 @@ class SelectionFixture:
         self.client.force_login(self.a)
         self.client.get(reverse("authentik_api:user-me"))
 
-    def start(self, flags="", post=False, request_id=None):
+    def start(self, flags="", post=False, request_id=None, **extra):
         xml = (
             '<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" '
             f'Version="2.0" ID="_{request_id or generate_id()}" {flags}/>'
@@ -93,9 +94,15 @@ class SelectionFixture:
                 b64encode(xml.encode()).decode() if post else deflate_and_base64_encode(xml)
             ),
         }
-        return self.client.post(self.url, data) if post else self.client.get(self.url, data)
+        return (
+            self.client.post(self.url, data, **extra)
+            if post
+            else self.client.get(self.url, data, **extra)
+        )
 
     def choose(self, response, choice="continue"):
+        if response.status_code == HTTPStatus.SEE_OTHER:
+            response = self.client.get(response.url)
         self.assertContains(response, "Use another account")
         return self.client.post(response.context["action"], {"choice": choice})
 
@@ -585,6 +592,90 @@ class TestSelection(SelectionFixture, FlowTestCase):
             {"choice": "continue", "csrfmiddlewaretoken": str(first.context["csrf_token"])},
         )
         self.assertContains(valid, "SAMLResponse")
+
+    def cross_site_chooser(self):
+        client = Client(enforce_csrf_checks=True)
+        client.cookies = self.client.cookies.copy()
+        self.client = client
+        redirect = self.start(post=True, secure=True, HTTP_ORIGIN="https://sp.example")
+        self.assertEqual(redirect.status_code, HTTPStatus.SEE_OTHER)
+        url = redirect["Location"]
+        self.assertEqual(
+            url,
+            reverse(
+                "authentik_providers_saml:chooser",
+                kwargs={
+                    "application_slug": self.app.slug,
+                    "token": SAMLAccountSelection.objects.get().pk,
+                },
+            ),
+        )
+        self.assertEqual(Client().get(url, secure=True).status_code, 403)
+        response = self.client.get(url, secure=True)
+        self.assertContains(response, self.a.username)
+        self.assertEqual(response["Referrer-Policy"], "same-origin")
+        self.assertNotContains(response, "no-referrer")
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(response["X-Frame-Options"], "DENY")
+        self.assertContains(self.client.get(url, secure=True), "Use another account")
+        self.assertEqual(SAMLAccountSelection.objects.get().state, "choice")
+        self.assertFalse(SAMLSession.objects.exists())
+        return response
+
+    def submit_choice(self, response, choice):
+        action = response.context["action"]
+        data = {"choice": choice, "csrfmiddlewaretoken": str(response.context["csrf_token"])}
+        origin = "https://testserver"
+        for bad in ("null", "https://sp.example"):
+            self.assertEqual(
+                self.client.post(action, data, secure=True, HTTP_ORIGIN=bad).status_code, 403
+            )
+        self.assertEqual(
+            self.client.post(
+                action, {"choice": choice}, secure=True, HTTP_ORIGIN=origin
+            ).status_code,
+            403,
+        )
+        self.assertEqual(SAMLAccountSelection.objects.get().state, "choice")
+        result = self.client.post(action, data, secure=True, HTTP_ORIGIN=origin)
+        self.assertEqual(
+            self.client.post(action, data, secure=True, HTTP_ORIGIN=origin).status_code, 403
+        )
+        self.assertEqual(
+            self.client.get(response.request["PATH_INFO"], secure=True).status_code, 403
+        )
+        return result
+
+    def test_cross_site_continue(self):
+        result = self.submit_choice(self.cross_site_chooser(), "continue")
+        self.assertContains(result, "SAMLResponse")
+        self.assertEqual(result.context_data["attrs"]["RelayState"], "space + &")
+        self.assertEqual(SAMLSession.objects.get().user, self.a)
+
+    def test_cross_site_cancel(self):
+        original = AuthenticatedSession.objects.get()
+        result = self.submit_choice(self.cross_site_chooser(), "cancel")
+        self.assertContains(result, "Sign-in cancelled")
+        self.assertFalse(SAMLSession.objects.exists())
+        self.assertEqual(AuthenticatedSession.objects.get(), original)
+
+    def test_cross_site_another(self):
+        result = self.submit_choice(self.cross_site_chooser(), "another")
+        url = self.executor(result)
+        self.assertEqual(self.client.get(result.url, secure=True).status_code, 200)
+        self.assertEqual(Client().get(url, secure=True).status_code, 403)
+        self.assertStageResponse(
+            self.client.get(url, secure=True), component="ak-stage-identification"
+        )
+        self.assertFalse(SAMLSession.objects.exists())
+
+    def test_chooser_get_expired(self):
+        response = self.cross_site_chooser()
+        SAMLAccountSelection.objects.update(expires=now() - timedelta(seconds=1))
+        self.assertEqual(
+            self.client.get(response.request["PATH_INFO"], secure=True).status_code, 403
+        )
+        self.assertFalse(SAMLSession.objects.exists())
 
     def test_injected_next(self):
         url = self.executor(self.choose(self.start(), "another"))
