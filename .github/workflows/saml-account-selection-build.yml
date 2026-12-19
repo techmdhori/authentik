@@ -2,7 +2,12 @@ name: Build SAML account selection test image
 on:
   push:
     branches: [dev/saml-account-selection-2026.11.1]
-    paths: ['.github/workflows/saml-account-selection-build.yml']
+    paths:
+      - '.github/workflows/saml-account-selection-build.yml'
+      - 'authentik/**'
+      - 'web/**'
+      - 'packages/**'
+      - 'lifecycle/**'
   workflow_dispatch:
 permissions:
   contents: read
